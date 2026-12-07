@@ -142,46 +142,63 @@ The service must support OpenAI's `/audio/transcriptions` format. Many do, inclu
 
 ## Free option: run Whisper on your own computer
 
-This costs nothing per minute and your audio never leaves your PC. The trade-off is that it uses your computer's processor, so long calls take longer to transcribe, and it only works while Docker is running. These steps follow the instructions of an open-source Whisper server called [Speaches](https://speaches.ai). If its steps change, check their website.
+This costs nothing per minute and your audio never leaves your PC. The trade-offs: it uses your computer's processor, so long calls take longer to transcribe, and it only works while the Whisper window is open and the bot runs on the same computer. There are two ways to do it. **Option A is simpler.**
 
-**What you need:** about 1 to 2 GB of free memory and some disk space for the model.
+### Option A: the included Python server (no Docker)
 
-1. **Install Docker Desktop** from https://www.docker.com/products/docker-desktop and start it. Wait until it says it is running.
+This repo includes a small server in the `whisper-server` folder that runs Whisper with Python.
 
-2. **Start the Whisper server.** In a terminal (a new black window is fine), paste this as one line:
+1. **Install Python** from https://www.python.org/downloads (version 3.11, 3.12 or 3.13). On the first installer screen, **tick "Add python.exe to PATH"** before you click Install.
+2. **Open a terminal inside the `whisper-server` folder.** In File Explorer, open `whisper-server`, click the address bar, type `cmd`, and press Enter.
+3. **Install the server's parts** (a few minutes, one time only). Run these two lines:
+   ```
+   py -m venv .venv
+   .\.venv\Scripts\python -m pip install -r requirements.txt
+   ```
+4. **Start it.** For English, run:
+   ```
+   .\.venv\Scripts\python whisper_server.py --model small.en
+   ```
+   For other languages, leave off `.en`, as in `--model small`. The first run downloads the model (a few hundred MB), so wait until it prints `Listening on http://127.0.0.1:8000`. **Leave this window open.** Closing it stops the server.
+5. **Check it:** open http://localhost:8000 in your browser. You should see `{"status":"ok", ...}`.
+6. **Point the bot at it** by editing these lines in `.env`:
+   ```
+   TRANSCRIBE_PROVIDER=custom
+   TRANSCRIBE_BASE_URL=http://localhost:8000/v1
+   TRANSCRIBE_MODEL=whisper-local
+   TRANSCRIBE_API_KEY=
+   ```
+   The model name here is just a label, because the server uses whichever model you started it with. No key is needed. Then start the bot in a **second** terminal window with `npm start`. It should print `Transcription service: custom`.
+
+Model sizes: `tiny` and `base` are fastest but make more mistakes. `small` is a good balance on a normal PC. `medium` and `large-v3` are the most accurate but need a lot more memory and are slow without a graphics card. To use an Nvidia graphics card, add `--device cuda`.
+
+Each time you want to record, start the Whisper server first (step 4), then the bot.
+
+### Option B: Docker (advanced)
+
+Only use this if you already have Docker working. These steps follow the instructions of an open-source Whisper server called [Speaches](https://speaches.ai). If its steps change, check their website.
+
+1. Install **Docker Desktop** from https://www.docker.com/products/docker-desktop and wait until it says it's running. Check it works with `docker run --rm hello-world`, which should print "Hello from Docker!". If it prints nothing, Docker itself is broken on your PC, so use Option A.
+2. Start the server (paste as one line):
    ```
    docker run --rm --detach --publish 8000:8000 --name speaches --volume hf-hub-cache:/home/ubuntu/.cache/huggingface/hub ghcr.io/speaches-ai/speaches:latest-cpu
    ```
-   The first run downloads the server, which can take a few minutes. It listens on port 8000.
-
-3. **Download a speech model.** For English, run:
+3. Download a speech model. For English:
    ```
-   curl -X POST http://localhost:8000/v1/models/Systran/faster-distil-whisper-small.en
+   curl.exe -X POST http://localhost:8000/v1/models/Systran/faster-distil-whisper-small.en
    ```
-   That model is English-only. For other languages, list the available models and pick a multilingual one:
-   ```
-   curl "http://localhost:8000/v1/registry?task=automatic-speech-recognition"
-   ```
-   Bigger models are more accurate but slower. Without a graphics card, stick to "small" sizes.
-
-4. **Test it** with any short audio file called `test.wav`:
-   ```
-   curl http://localhost:8000/v1/audio/transcriptions -F "file=@test.wav" -F "model=Systran/faster-distil-whisper-small.en"
-   ```
-   You should get your words back as text.
-
-5. **Point the bot at it** by editing these lines in `.env`:
+   (In PowerShell you must type `curl.exe`, because plain `curl` is a different command there.) For other languages, list the options with `curl.exe "http://localhost:8000/v1/registry?task=automatic-speech-recognition"` and pick a multilingual one.
+4. Use these lines in `.env`:
    ```
    TRANSCRIBE_PROVIDER=custom
    TRANSCRIBE_BASE_URL=http://localhost:8000/v1
    TRANSCRIBE_MODEL=Systran/faster-distil-whisper-small.en
    TRANSCRIBE_API_KEY=
    ```
-   No key is needed for a server on your own computer. Then start the bot with `npm start`. It should print `Transcription service: custom`.
 
-**Every time you restart your PC,** start Docker Desktop and run the `docker run` command from step 2 again. Your downloaded model is kept, so you don't need to repeat step 3.
+After a PC restart, start Docker Desktop and run the `docker run` command again. Your downloaded model is kept.
 
-**Limits:** this only works when the bot and the Whisper server run on the same computer, because `localhost` means "this machine". A bot hosted on Railway can't reach the Whisper server on your PC.
+**Limit for both options:** the bot and the Whisper server must run on the same computer, because `localhost` means "this machine". A bot hosted on Railway can't reach a Whisper server on your PC.
 
 ## Keeping it running
 
