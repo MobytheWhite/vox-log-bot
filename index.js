@@ -10,8 +10,13 @@ if (!process.env.DISCORD_TOKEN) {
   console.error('Missing DISCORD_TOKEN. Copy .env.example to .env and fill it in (see README).');
   process.exit(1);
 }
-if (!process.env.OPENAI_API_KEY) {
-  console.error('Missing OPENAI_API_KEY. Add it to your .env file (see README).');
+// Check the speech-to-text settings (which service, model and key to use).
+const { getTranscribeConfig } = require('./processor');
+try {
+  const cfg = getTranscribeConfig();
+  console.log(`Transcription service: ${cfg.name} (model: ${cfg.model})`);
+} catch (err) {
+  console.error(err.message + ' (see README)');
   process.exit(1);
 }
 const ffmpegBinary = require('ffmpeg-static'); // path to the bundled ffmpeg program

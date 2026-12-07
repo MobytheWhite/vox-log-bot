@@ -84,12 +84,51 @@ function buildTranscript(lines, mergeGapMs = 5000) {
   return merged.map((l) => `[${formatTime(l.startMs)}] ${l.name}: ${l.text}`).join('\n');
 }
 
-// Send one short clip to the AI transcription service and get text back.
-async function transcribeClip(client, wavBuffer) {
+// ---------- choosing the speech-to-text service ----------
+
+// Presets for popular services. Most speech-to-text services copy OpenAI's
+// API format, so one piece of code can talk to all of them. Each preset is
+// just a web address plus a default model name.
+const PROVIDERS = {
+  openai: { baseURL: undefined, model: 'gpt-4o-transcribe' },
+  groq: { baseURL: 'https://api.groq.com/openai/v1', model: 'whisper-large-v3-turbo' },
+  custom: { baseURL: undefined, model: undefined }, // you supply both in .env
+};
+
+// Reads the .env settings and works out which service, address, model and key
+// to use. Throws a plain-English error if something is missing.
+function getTranscribeConfig() {
+  const name = (process.env.TRANSCRIBE_PROVIDER || 'openai').toLowerCase();
+  const preset = PROVIDERS[name];
+  if (!preset) {
+    throw new Error(`Unknown TRANSCRIBE_PROVIDER "${name}". Use openai, groq or custom.`);
+  }
+
+  // Anything set directly in .env wins over the preset.
+  const baseURL = process.env.TRANSCRIBE_BASE_URL || preset.baseURL;
+  const model = process.env.TRANSCRIBE_MODEL || preset.model;
+  const apiKey = process.env.TRANSCRIBE_API_KEY || process.env.OPENAI_API_KEY;
+
+  if (name === 'custom' && !baseURL) {
+    throw new Error('TRANSCRIBE_PROVIDER=custom needs TRANSCRIBE_BASE_URL (the service address) in .env.');
+  }
+  if (!model) {
+    throw new Error('Set TRANSCRIBE_MODEL in .env (the model name your service uses).');
+  }
+  // A service running on your own computer usually needs no key.
+  const isLocal = !!baseURL && /^https?:\/\/(localhost|127\.0\.0\.1)/.test(baseURL);
+  if (!apiKey && !isLocal) {
+    throw new Error(`Missing API key for "${name}". Set TRANSCRIBE_API_KEY (or OPENAI_API_KEY) in .env.`);
+  }
+  return { name, baseURL, model, apiKey: apiKey || 'not-needed' };
+}
+
+// Send one short clip to the transcription service and get text back.
+async function transcribeClip(client, config, wavBuffer) {
   const file = await OpenAI.toFile(wavBuffer, 'clip.wav');
   const result = await client.audio.transcriptions.create({
     file,
-    model: process.env.TRANSCRIBE_MODEL || 'gpt-4o-transcribe',
+    model: config.model,
     ...(process.env.TRANSCRIBE_LANGUAGE ? { language: process.env.TRANSCRIBE_LANGUAGE } : {}),
   });
   return (result.text || '').trim();
@@ -98,7 +137,8 @@ async function transcribeClip(client, wavBuffer) {
 // Go through every spoken clip, transcribe it, and return the finished transcript.
 // nameOf(userId) is a function that gives us a display name for each person.
 async function transcribeRecording(recording, nameOf) {
-  const client = new OpenAI({ apiKey: process.env.OPENAI_API_KEY });
+  const config = getTranscribeConfig();
+  const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
 
   // Ignore clips shorter than 0.6 seconds (coughs, clicks, mic bumps).
   const MIN_BYTES = 600 * BYTES_PER_MS;
@@ -118,7 +158,7 @@ async function transcribeRecording(recording, nameOf) {
       let text = '';
       for (let attempt = 0; attempt < 2 && !text; attempt++) {
         try {
-          text = await transcribeClip(client, pcmToWav(pcm));
+          text = await transcribeClip(client, config, pcmToWav(pcm));
           break;
         } catch (err) {
           console.error('Transcription failed (attempt ' + (attempt + 1) + '):', err.message);
@@ -190,4 +230,4 @@ async function mixToMp3(recording, outDir) {
     .map((f) => path.join(outDir, f));
 }
 
-module.exports = { transcribeRecording, mixToMp3, buildTranscript, pcmToWav, formatTime };
+module.exports = { getTranscribeConfig, transcribeRecording, mixToMp3, buildTranscript, pcmToWav, formatTime };

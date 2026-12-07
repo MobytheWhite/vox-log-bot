@@ -7,7 +7,7 @@ A Discord bot that records a voice call, writes a **who-said-what transcript**, 
 /record stop    ->  you get a DM with transcript.txt and the mp3
 ```
 
-**This bot is self-hosted.** You run your own copy with your own Discord bot and your own OpenAI key. Nobody else's recordings pass through you, and nobody else pays for yours. No coding is needed. You copy and paste a few commands.
+**This bot is self-hosted.** You run your own copy with your own Discord bot and your own speech-to-text key. Nobody else's recordings pass through you, and nobody else pays for yours. No coding is needed. You copy and paste a few commands.
 
 ---
 
@@ -18,7 +18,7 @@ Recording people can be illegal without their permission, depending on where you
 ## What it costs
 
 - The bot itself is free.
-- Transcription uses OpenAI's speech-to-text API, which is billed per minute of audio. It is a fraction of a cent per minute, but you need a funded OpenAI API account (see step 2). Check OpenAI's pricing page for current rates.
+- Transcription uses a speech-to-text service of your choice (OpenAI by default, or Groq, or one running on your own computer). They bill per minute of audio, usually a fraction of a cent per minute. Check your service's pricing page for current rates.
 - It only works while the computer running it is on. See "Keeping it running" at the bottom.
 
 ---
@@ -28,10 +28,16 @@ Recording people can be illegal without their permission, depending on where you
 ### 1. Install Node.js
 Download the **LTS** version from https://nodejs.org and install it with the default options.
 
-### 2. Get an OpenAI API key
-1. Sign in at https://platform.openai.com (this is separate from ChatGPT).
-2. Under **Settings -> Billing**, add a payment method and a few dollars of credit.
-3. Go to https://platform.openai.com/api-keys, click **Create new secret key**, and copy it. It starts with `sk-` and is shown only once.
+### 2. Choose a speech-to-text service and get its API key
+The bot sends each person's speech to a speech-to-text service. Pick one:
+
+| Service | `TRANSCRIBE_PROVIDER` | Get a key at | Notes |
+|---|---|---|---|
+| **OpenAI** (default) | `openai` | https://platform.openai.com/api-keys | Needs a payment method and a few dollars of credit under Settings -> Billing. |
+| **Groq** | `groq` | https://console.groq.com | Fast Whisper models. Check their site for current pricing and free-tier limits. |
+| **Another service** or **your own computer** | `custom` | (varies) | Works with any service that copies OpenAI's speech-to-text format. Also set `TRANSCRIBE_BASE_URL` and `TRANSCRIBE_MODEL` (see below). |
+
+**Important:** a chat subscription (ChatGPT Plus, Claude Pro, etc.) does **not** include an API key. API access is a separate sign-up that is billed separately. Also, not every AI can transcribe audio. Claude, for example, cannot, so use one of the services above.
 
 ### 3. Create your Discord bot
 1. Go to https://discord.com/developers/applications and click **New Application**. Give it a name.
@@ -77,9 +83,11 @@ Make a copy of the example settings file and open it:
 Paste your values after the equals signs, with no spaces and no quote marks:
 ```
 DISCORD_TOKEN=your-bot-token
-OPENAI_API_KEY=sk-your-openai-key
+TRANSCRIBE_PROVIDER=openai
+TRANSCRIBE_API_KEY=your-key-for-that-service
 GUILD_ID=your-server-id
 ```
+To use Groq instead, set `TRANSCRIBE_PROVIDER=groq` and paste your Groq key.
 Save and close. **Never upload or share your `.env` file.**
 
 ### 9. Start it
@@ -113,17 +121,28 @@ Tips:
 |---|---|
 | `npm install` says `EPERM ... mkdir 'C:\'` | The terminal opened in the wrong folder (usually because the ZIP wasn't extracted). Extract it, then open the terminal from inside the extracted folder. |
 | `ffmpeg was not downloaded` | Run `node node_modules/ffmpeg-static/install.js` once, then `npm start` again. |
-| `Missing DISCORD_TOKEN` / `Missing OPENAI_API_KEY` | Your `.env` file is missing, misnamed (it must be `.env`, not `.env.txt`), or that line is empty. On Windows, turn on **View -> File name extensions** in File Explorer to check. |
+| `Missing DISCORD_TOKEN` / `Missing API key ...` | Your `.env` file is missing, misnamed (it must be `.env`, not `.env.txt`), or that line is empty. On Windows, turn on **View -> File name extensions** in File Explorer to check. |
 | `Could not log in to Discord` | The token is wrong or was reset. Create a new one under Bot -> Reset Token and paste it into `.env`. |
 | `/record` doesn't show up | Check that `GUILD_ID` is your server's ID and that the bot was added with the invite link. Restart the bot. |
 | "I can't DM you" | Allow direct messages from server members in your Discord privacy settings. |
-| Transcript is empty or garbled | Check that you have OpenAI credit. If everyone speaks one language, set `TRANSCRIBE_LANGUAGE=en` (or your language code) in `.env`. |
+| Transcript is empty or garbled | Check that your account with the service you chose has credit or a valid key. If everyone speaks one language, set `TRANSCRIBE_LANGUAGE=en` (or your language code) in `.env`. |
 
 ---
 
+## Using a different AI service
+
+Set these in `.env`:
+
+- `TRANSCRIBE_PROVIDER` is `openai`, `groq` or `custom`.
+- `TRANSCRIBE_API_KEY` is the key for that service.
+- `TRANSCRIBE_MODEL` is optional. Leave it blank to use the provider's default (`gpt-4o-transcribe` for OpenAI, `whisper-large-v3-turbo` for Groq).
+- For `custom`, also set `TRANSCRIBE_BASE_URL` (for example `http://localhost:8000/v1` for a Whisper server on your own PC, which needs no key) and `TRANSCRIBE_MODEL`.
+
+The service must support OpenAI's `/audio/transcriptions` format. Many do, including Groq and most self-hosted Whisper servers. Services with a different format, such as Google Gemini, aren't supported yet.
+
 ## Keeping it running
 
-The bot only works while your computer is on and the terminal window is open. To keep it online all the time, run it on an always-on host. This repo includes a `Dockerfile`, so services like Railway or Fly.io can run it. Set the same three values (`DISCORD_TOKEN`, `OPENAI_API_KEY`, `GUILD_ID`) as variables in their dashboard instead of using a `.env` file. Don't run two copies with the same token at once.
+The bot only works while your computer is on and the terminal window is open. To keep it online all the time, run it on an always-on host. This repo includes a `Dockerfile`, so services like Railway or Fly.io can run it. Set the same values from your `.env` (`DISCORD_TOKEN`, `TRANSCRIBE_PROVIDER`, `TRANSCRIBE_API_KEY`, `GUILD_ID`) as variables in their dashboard instead of using a `.env` file. Don't run two copies with the same token at once.
 
 ## How it works
 
