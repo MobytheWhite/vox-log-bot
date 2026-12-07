@@ -12,10 +12,11 @@ import argparse
 import os
 import tempfile
 import threading
+import traceback
 
 import uvicorn
 from fastapi import FastAPI, File, Form, UploadFile
-from fastapi.responses import PlainTextResponse
+from fastapi.responses import JSONResponse, PlainTextResponse
 from faster_whisper import WhisperModel
 
 # ---------- settings you can change when you start the server ----------
@@ -78,8 +79,19 @@ def transcribe(
             )
             # 'segments' is produced piece by piece; join the pieces into one string.
             text = " ".join(seg.text.strip() for seg in segments).strip()
+    except Exception as err:
+        # Something went wrong. Print the full details in THIS window, and send a
+        # short version back so the bot can show it in the transcript's Details line.
+        traceback.print_exc()
+        return JSONResponse(
+            status_code=500,
+            content={"error": {"message": f"{type(err).__name__}: {err}"}},
+        )
     finally:
-        os.remove(tmp_path)  # always clean up the temporary file
+        try:
+            os.remove(tmp_path)  # always clean up the temporary file
+        except OSError:
+            pass  # Windows sometimes keeps the file busy; it's only a temp file
 
     if response_format == "text":
         return PlainTextResponse(text)
