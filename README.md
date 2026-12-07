@@ -123,6 +123,7 @@ Tips:
 | `ffmpeg was not downloaded` | Run `node node_modules/ffmpeg-static/install.js` once, then `npm start` again. |
 | `Missing DISCORD_TOKEN` / `Missing API key ...` | Your `.env` file is missing, misnamed (it must be `.env`, not `.env.txt`), or that line is empty. On Windows, turn on **View -> File name extensions** in File Explorer to check. |
 | `Could not log in to Discord` | The token is wrong or was reset. Create a new one under Bot -> Reset Token and paste it into `.env`. |
+| Whisper install says `onnxruntime` has "no matching distributions" | Your Python is too new or is 32-bit. Install Python 3.12 (64-bit), delete the `whisper-server\.venv` folder, and redo step 3 with `py -3.12 -m venv .venv`. |
 | `/record` doesn't show up | Check that `GUILD_ID` is your server's ID and that the bot was added with the invite link. Restart the bot. |
 | "I can't DM you" | Allow direct messages from server members in your Discord privacy settings. |
 | Transcript is empty or garbled | Check that your account with the service you chose has credit or a valid key. If everyone speaks one language, set `TRANSCRIBE_LANGUAGE=en` (or your language code) in `.env`. |
@@ -148,7 +149,7 @@ This costs nothing per minute and your audio never leaves your PC. The trade-off
 
 This repo includes a small server in the `whisper-server` folder that runs Whisper with Python.
 
-1. **Install Python** from https://www.python.org/downloads (version 3.11, 3.12 or 3.13). On the first installer screen, **tick "Add python.exe to PATH"** before you click Install.
+1. **Install Python 3.12 (64-bit)** from https://www.python.org/downloads/windows/ (pick the "Windows installer (64-bit)" for a 3.12.x release). Don't use the very newest Python: some of the server's parts aren't available for it yet. On the first installer screen, **tick "Add python.exe to PATH"** before you click Install. If you have several Pythons installed, use `py -3.12` in place of `py` in step 3.
 2. **Open a terminal inside the `whisper-server` folder.** In File Explorer, open `whisper-server`, click the address bar, type `cmd`, and press Enter.
 3. **Install the server's parts** (a few minutes, one time only). Run these two lines:
    ```
