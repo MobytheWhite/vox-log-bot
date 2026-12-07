@@ -9,11 +9,14 @@ Start it with:   python whisper_server.py
 """
 
 import argparse
+import io
 import os
 import tempfile
 import threading
 import traceback
+import wave
 
+import numpy as np
 import uvicorn
 from fastapi import FastAPI, File, Form, UploadFile
 from fastapi.responses import JSONResponse, PlainTextResponse
@@ -44,6 +47,33 @@ model_lock = threading.Lock()
 app = FastAPI(title="Local Whisper server")
 
 
+def read_wav(data: bytes):
+    """
+    Read a plain 16-bit WAV file straight into numbers (16 kHz, mono) so we
+    don't need the audio-decoding library. Returns None if it isn't a WAV
+    we understand; the caller then falls back to the normal file route.
+    """
+    try:
+        with wave.open(io.BytesIO(data)) as w:
+            if w.getsampwidth() != 2:
+                return None
+            rate, channels = w.getframerate(), w.getnchannels()
+            raw = w.readframes(w.getnframes())
+    except (wave.Error, EOFError):
+        return None
+    audio = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+    if channels > 1:  # mix stereo down to mono
+        audio = audio[: len(audio) // channels * channels].reshape(-1, channels).mean(axis=1)
+    if rate != 16000:  # Whisper wants 16,000 samples per second
+        if rate % 16000 == 0:
+            step = rate // 16000  # e.g. 48000 -> 16000: average every 3 samples
+            audio = audio[: len(audio) // step * step].reshape(-1, step).mean(axis=1)
+        else:
+            n = int(len(audio) * 16000 / rate)
+            audio = np.interp(np.linspace(0, len(audio) - 1, n), np.arange(len(audio)), audio)
+    return audio.astype(np.float32)
+
+
 @app.get("/")
 def home():
     """Open http://localhost:8000 in a browser to check the server is alive."""
@@ -63,16 +93,21 @@ def transcribe(
     language: str = Form(None),  # optional, e.g. "en"
     response_format: str = Form("json"),  # "json" or "text"
 ):
-    # Save the clip to a temporary file so the model can read it.
-    suffix = os.path.splitext(file.filename or "")[1] or ".wav"
-    with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
-        tmp.write(file.file.read())
-        tmp_path = tmp.name
+    data = file.file.read()
+    audio = read_wav(data)  # the bot sends WAV clips, which we can read directly
+    tmp_path = None
+    if audio is None:
+        # Some other audio format: save it to a temporary file so the model can open it.
+        suffix = os.path.splitext(file.filename or "")[1] or ".wav"
+        with tempfile.NamedTemporaryFile(delete=False, suffix=suffix) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+    source = audio if audio is not None else tmp_path
 
     try:
         with model_lock:  # wait our turn
             segments, _info = model.transcribe(
-                tmp_path,
+                source,
                 language=language or None,  # None = detect the language automatically
                 beam_size=1,  # faster on a CPU
                 vad_filter=True,  # skip silence, which avoids made-up words
@@ -88,10 +123,11 @@ def transcribe(
             content={"error": {"message": f"{type(err).__name__}: {err}"}},
         )
     finally:
-        try:
-            os.remove(tmp_path)  # always clean up the temporary file
-        except OSError:
-            pass  # Windows sometimes keeps the file busy; it's only a temp file
+        if tmp_path:
+            try:
+                os.remove(tmp_path)  # always clean up the temporary file
+            except OSError:
+                pass  # Windows sometimes keeps the file busy; it's only a temp file
 
     if response_format == "text":
         return PlainTextResponse(text)
