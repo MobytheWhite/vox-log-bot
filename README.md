@@ -140,6 +140,49 @@ Set these in `.env`:
 
 The service must support OpenAI's `/audio/transcriptions` format. Many do, including Groq and most self-hosted Whisper servers. Services with a different format, such as Google Gemini, aren't supported yet.
 
+## Free option: run Whisper on your own computer
+
+This costs nothing per minute and your audio never leaves your PC. The trade-off is that it uses your computer's processor, so long calls take longer to transcribe, and it only works while Docker is running. These steps follow the instructions of an open-source Whisper server called [Speaches](https://speaches.ai). If its steps change, check their website.
+
+**What you need:** about 1 to 2 GB of free memory and some disk space for the model.
+
+1. **Install Docker Desktop** from https://www.docker.com/products/docker-desktop and start it. Wait until it says it is running.
+
+2. **Start the Whisper server.** In a terminal (a new black window is fine), paste this as one line:
+   ```
+   docker run --rm --detach --publish 8000:8000 --name speaches --volume hf-hub-cache:/home/ubuntu/.cache/huggingface/hub ghcr.io/speaches-ai/speaches:latest-cpu
+   ```
+   The first run downloads the server, which can take a few minutes. It listens on port 8000.
+
+3. **Download a speech model.** For English, run:
+   ```
+   curl -X POST http://localhost:8000/v1/models/Systran/faster-distil-whisper-small.en
+   ```
+   That model is English-only. For other languages, list the available models and pick a multilingual one:
+   ```
+   curl "http://localhost:8000/v1/registry?task=automatic-speech-recognition"
+   ```
+   Bigger models are more accurate but slower. Without a graphics card, stick to "small" sizes.
+
+4. **Test it** with any short audio file called `test.wav`:
+   ```
+   curl http://localhost:8000/v1/audio/transcriptions -F "file=@test.wav" -F "model=Systran/faster-distil-whisper-small.en"
+   ```
+   You should get your words back as text.
+
+5. **Point the bot at it** by editing these lines in `.env`:
+   ```
+   TRANSCRIBE_PROVIDER=custom
+   TRANSCRIBE_BASE_URL=http://localhost:8000/v1
+   TRANSCRIBE_MODEL=Systran/faster-distil-whisper-small.en
+   TRANSCRIBE_API_KEY=
+   ```
+   No key is needed for a server on your own computer. Then start the bot with `npm start`. It should print `Transcription service: custom`.
+
+**Every time you restart your PC,** start Docker Desktop and run the `docker run` command from step 2 again. Your downloaded model is kept, so you don't need to repeat step 3.
+
+**Limits:** this only works when the bot and the Whisper server run on the same computer, because `localhost` means "this machine". A bot hosted on Railway can't reach the Whisper server on your PC.
+
 ## Keeping it running
 
 The bot only works while your computer is on and the terminal window is open. To keep it online all the time, run it on an always-on host. This repo includes a `Dockerfile`, so services like Railway or Fly.io can run it. Set the same values from your `.env` (`DISCORD_TOKEN`, `TRANSCRIBE_PROVIDER`, `TRANSCRIBE_API_KEY`, `GUILD_ID`) as variables in their dashboard instead of using a `.env` file. Don't run two copies with the same token at once.
