@@ -140,9 +140,23 @@ async function transcribeRecording(recording, nameOf) {
   const config = getTranscribeConfig();
   const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
 
-  // Ignore clips shorter than 0.6 seconds (coughs, clicks, mic bumps).
+  // A scoreboard of what happened to each clip. If the transcript comes out
+  // empty, this tells us why. (A "clip" = one stretch of someone talking.)
+  const stats = {
+    captured: recording.segments.length, // clips the recorder saved
+    tooShort: 0, // under 0.6 seconds (coughs, clicks, mic bumps), skipped
+    tooQuiet: 0, // almost silent, skipped
+    sent: 0, // clips sent to the transcription service
+    emptyReply: 0, // the service answered, but with no words
+    failed: 0, // the service could not be reached or returned an error
+    firstError: '', // the first error message, if any
+    loudest: 0, // loudest clip heard (0 = silence, ~32000 = max)
+  };
+
+  // Ignore clips shorter than 0.6 seconds.
   const MIN_BYTES = 600 * BYTES_PER_MS;
   const clips = recording.segments.filter((s) => s.byteEnd - s.byteStart >= MIN_BYTES);
+  stats.tooShort = recording.segments.length - clips.length;
 
   const lines = [];
 
@@ -153,18 +167,29 @@ async function transcribeRecording(recording, nameOf) {
       const clip = clips[next++];
       const track = recording.tracks.get(clip.userId);
       const pcm = readSlice(track.file, clip.byteStart, clip.byteEnd);
-      if (loudness(pcm) < 150) continue; // basically silence, skip it
+      const level = loudness(pcm);
+      stats.loudest = Math.max(stats.loudest, Math.round(level));
+      if (level < 150) { // basically silence, skip it
+        stats.tooQuiet++;
+        continue;
+      }
 
+      stats.sent++;
       let text = '';
-      for (let attempt = 0; attempt < 2 && !text; attempt++) {
+      let failedBoth = false;
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
           text = await transcribeClip(client, config, pcmToWav(pcm));
-          break;
+          failedBoth = false;
+          break; // got an answer (it may be empty), stop retrying
         } catch (err) {
+          failedBoth = true;
+          if (!stats.firstError) stats.firstError = err.message;
           console.error('Transcription failed (attempt ' + (attempt + 1) + '):', err.message);
         }
       }
-      if (!text) continue;
+      if (failedBoth) { stats.failed++; continue; }
+      if (!text) { stats.emptyReply++; continue; }
 
       lines.push({
         userId: clip.userId,
@@ -177,7 +202,18 @@ async function transcribeRecording(recording, nameOf) {
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
 
-  return buildTranscript(lines);
+  console.log('Transcription summary:', JSON.stringify(stats));
+  return { text: buildTranscript(lines), stats };
+}
+
+// Turns the scoreboard into one plain-English line for the transcript file.
+function describeStats(s) {
+  let line =
+    `Captured ${s.captured} clip(s): ${s.tooShort} too short, ${s.tooQuiet} too quiet, ` +
+    `${s.sent} sent for transcription (${s.emptyReply} came back empty, ${s.failed} failed). ` +
+    `Loudest clip level: ${s.loudest}.`;
+  if (s.firstError) line += ` First error: ${s.firstError}`;
+  return line;
 }
 
 // ---------- mp3 ----------
@@ -230,4 +266,4 @@ async function mixToMp3(recording, outDir) {
     .map((f) => path.join(outDir, f));
 }
 
-module.exports = { getTranscribeConfig, transcribeRecording, mixToMp3, buildTranscript, pcmToWav, formatTime };
+module.exports = { getTranscribeConfig, describeStats, transcribeRecording, mixToMp3, buildTranscript, pcmToWav, formatTime };

@@ -36,7 +36,7 @@ const {
   MessageFlags,
 } = require('discord.js');
 const { Recording } = require('./recorder');
-const { transcribeRecording, mixToMp3, formatTime } = require('./processor');
+const { transcribeRecording, describeStats, mixToMp3, formatTime } = require('./processor');
 
 // "Intents" = which kinds of events we want Discord to send us.
 const client = new Client({
@@ -93,10 +93,11 @@ async function finishRecording(guildId, statusFn = () => {}) {
     const nameOf = (id) => names.get(id) || `User ${id}`;
 
     // Do the transcription and the mp3 mixing at the same time to save time.
-    const [transcript, mp3Files] = await Promise.all([
+    const [transcription, mp3Files] = await Promise.all([
       transcribeRecording(result, nameOf),
       mixToMp3(result, rec.workDir),
     ]);
+    const transcript = transcription.text;
 
     // Build the text file with a little header.
     const header =
@@ -105,7 +106,7 @@ async function finishRecording(guildId, statusFn = () => {}) {
       `Length: ${formatTime(result.durationMs)}\n` +
       `Speakers: ${[...names.values()].join(', ') || 'none'}\n` +
       `${'-'.repeat(40)}\n\n`;
-    const transcriptText = header + (transcript || '(No speech was detected.)');
+    const transcriptText = header + (transcript || '(No speech was detected.)\n\nDetails: ' + describeStats(transcription.stats));
 
     // 1st DM: the transcript as a .txt file.
     await starter.send({
