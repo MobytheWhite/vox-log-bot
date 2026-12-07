@@ -1,0 +1,3 @@
+# Files that should never be copied into the container.
+node_modules
+.env

@@ -1,0 +1,26 @@
+{
+  "name": "vox-log-bot",
+  "version": "1.0.0",
+  "description": "Discord bot that records a voice call, transcribes who said what, and DMs you a transcript plus an mp3.",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "postinstall": "node node_modules/ffmpeg-static/install.js"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "dependencies": {
+    "@discordjs/voice": "^0.19.2",
+    "discord.js": "^14.28.1",
+    "dotenv": "^18.0.10",
+    "ffmpeg-static": "^5.3.0",
+    "libsodium-wrappers": "^0.8.4",
+    "openai": "^7.71.0",
+    "opusscript": "^0.0.8",
+    "prism-media": "^1.3.5"
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
