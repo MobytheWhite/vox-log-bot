@@ -124,6 +124,7 @@ Tips:
 | `Missing DISCORD_TOKEN` / `Missing API key ...` | Your `.env` file is missing, misnamed (it must be `.env`, not `.env.txt`), or that line is empty. On Windows, turn on **View -> File name extensions** in File Explorer to check. |
 | `Could not log in to Discord` | The token is wrong or was reset. Create a new one under Bot -> Reset Token and paste it into `.env`. |
 | Whisper install says `onnxruntime` has "no matching distributions" | Your Python is too new or is 32-bit. Install Python 3.12 (64-bit), delete the `whisper-server\.venv` folder, and redo step 3 with `py -3.12 -m venv .venv`. |
+| Transcript says clips "failed" with `Connection error` | The bot can't reach the Whisper server. Check that the Whisper window is still open and says `Listening`. Use `http://127.0.0.1:8000/v1` (not `localhost`) for `TRANSCRIBE_BASE_URL`, because `localhost` can resolve to an address the server isn't listening on. |
 | `/record` doesn't show up | Check that `GUILD_ID` is your server's ID and that the bot was added with the invite link. Restart the bot. |
 | "I can't DM you" | Allow direct messages from server members in your Discord privacy settings. |
 | Transcript is empty or garbled | Check that your account with the service you chose has credit or a valid key. If everyone speaks one language, set `TRANSCRIBE_LANGUAGE=en` (or your language code) in `.env`. |
@@ -137,7 +138,7 @@ Set these in `.env`:
 - `TRANSCRIBE_PROVIDER` is `openai`, `groq` or `custom`.
 - `TRANSCRIBE_API_KEY` is the key for that service.
 - `TRANSCRIBE_MODEL` is optional. Leave it blank to use the provider's default (`gpt-4o-transcribe` for OpenAI, `whisper-large-v3-turbo` for Groq).
-- For `custom`, also set `TRANSCRIBE_BASE_URL` (for example `http://localhost:8000/v1` for a Whisper server on your own PC, which needs no key) and `TRANSCRIBE_MODEL`.
+- For `custom`, also set `TRANSCRIBE_BASE_URL` (for example `http://127.0.0.1:8000/v1` for a Whisper server on your own PC, which needs no key) and `TRANSCRIBE_MODEL`.
 
 The service must support OpenAI's `/audio/transcriptions` format. Many do, including Groq and most self-hosted Whisper servers. Services with a different format, such as Google Gemini, aren't supported yet.
 
@@ -165,7 +166,7 @@ This repo includes a small server in the `whisper-server` folder that runs Whisp
 6. **Point the bot at it** by editing these lines in `.env`:
    ```
    TRANSCRIBE_PROVIDER=custom
-   TRANSCRIBE_BASE_URL=http://localhost:8000/v1
+   TRANSCRIBE_BASE_URL=http://127.0.0.1:8000/v1
    TRANSCRIBE_MODEL=whisper-local
    TRANSCRIBE_API_KEY=
    ```
@@ -186,13 +187,13 @@ Only use this if you already have Docker working. These steps follow the instruc
    ```
 3. Download a speech model. For English:
    ```
-   curl.exe -X POST http://localhost:8000/v1/models/Systran/faster-distil-whisper-small.en
+   curl.exe -X POST http://127.0.0.1:8000/v1/models/Systran/faster-distil-whisper-small.en
    ```
-   (In PowerShell you must type `curl.exe`, because plain `curl` is a different command there.) For other languages, list the options with `curl.exe "http://localhost:8000/v1/registry?task=automatic-speech-recognition"` and pick a multilingual one.
+   (In PowerShell you must type `curl.exe`, because plain `curl` is a different command there.) For other languages, list the options with `curl.exe "http://127.0.0.1:8000/v1/registry?task=automatic-speech-recognition"` and pick a multilingual one.
 4. Use these lines in `.env`:
    ```
    TRANSCRIBE_PROVIDER=custom
-   TRANSCRIBE_BASE_URL=http://localhost:8000/v1
+   TRANSCRIBE_BASE_URL=http://127.0.0.1:8000/v1
    TRANSCRIBE_MODEL=Systran/faster-distil-whisper-small.en
    TRANSCRIBE_API_KEY=
    ```
