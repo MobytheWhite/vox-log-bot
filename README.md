@@ -217,6 +217,27 @@ Double-click **`open-vox-log-launcher.bat`** for a small window with Start and S
 
 With the tray on, closing the window hides it (the bot keeps running). Use the tray icon's right-click menu to reopen the window, start, stop, or quit.
 
+## Optional: an AI summary at the top of each transcript
+
+The bot can also write a short "what happened" summary (an overview, key moments, and any decisions or to-dos). It goes at the top of `transcript.txt`, and short ones are shown in the DM message too. It is **off** until you set `SUMMARY_PROVIDER` in `.env`.
+
+Summaries need a *chat* AI, which is different from the speech-to-text service (Whisper only turns audio into words). Pick one:
+
+| `SUMMARY_PROVIDER` | Cost | Setup |
+|---|---|---|
+| `ollama` | Free, runs on your own computer | Install [Ollama](https://ollama.com), then run `ollama pull llama3.2` once. No key needed. |
+| `openai` | Paid, a few cents per long call | Put your key in `SUMMARY_API_KEY`. Default model `gpt-4o-mini`. |
+| `groq` | Free tier available | Put your key in `SUMMARY_API_KEY`. Default model `llama-3.3-70b-versatile`. |
+| `custom` | Depends | Any OpenAI-style service. Also set `SUMMARY_BASE_URL` and `SUMMARY_MODEL`. |
+
+Example for the free local option, in `.env`:
+
+```
+SUMMARY_PROVIDER=ollama
+```
+
+Restart the bot and it prints which summary service it's using. Very long calls are summarised in pieces and then combined. If the summary fails for any reason, you still get your transcript, with a note saying why. Small local models (like `llama3.2`) are decent but not perfect; set `SUMMARY_MODEL` to a bigger one such as `llama3.1:8b` if you want better results and your computer can handle it.
+
 ## Keeping it running
 
 The bot only works while your computer is on and the terminal window is open. To keep it online all the time, run it on an always-on host. This repo includes a `Dockerfile`, so services like Railway or Fly.io can run it. Set the same values from your `.env` (`DISCORD_TOKEN`, `TRANSCRIBE_PROVIDER`, `TRANSCRIBE_API_KEY`, `GUILD_ID`) as variables in their dashboard instead of using a `.env` file. Don't run two copies with the same token at once.

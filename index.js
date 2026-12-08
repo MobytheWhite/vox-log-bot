@@ -19,6 +19,14 @@ try {
   console.error(err.message + ' (see README)');
   process.exit(1);
 }
+// Check the optional summary settings (blank = summaries are off).
+try {
+  const sum = require('./summary').getSummaryConfig();
+  console.log(sum ? `Summary service: ${sum.name} (model: ${sum.model})` : 'Summaries: off (set SUMMARY_PROVIDER in .env to turn on)');
+} catch (err) {
+  console.error(err.message + ' (see README)');
+  process.exit(1);
+}
 const ffmpegBinary = require('ffmpeg-static'); // path to the bundled ffmpeg program
 if (!ffmpegBinary || !require('fs').existsSync(ffmpegBinary)) {
   console.error('ffmpeg was not downloaded. Run this once, then start again:\n  node node_modules/ffmpeg-static/install.js');
@@ -37,6 +45,7 @@ const {
 } = require('discord.js');
 const { Recording } = require('./recorder');
 const { transcribeRecording, describeStats, mixToMp3, formatTime } = require('./processor');
+const { getSummaryConfig, summarizeTranscript } = require('./summary');
 
 // "Intents" = which kinds of events we want Discord to send us.
 const client = new Client({
@@ -106,11 +115,28 @@ async function finishRecording(guildId, statusFn = () => {}) {
       `Length: ${formatTime(result.durationMs)}\n` +
       `Speakers: ${[...names.values()].join(', ') || 'none'}\n` +
       `${'-'.repeat(40)}\n\n`;
-    const transcriptText = header + (transcript || '(No speech was detected.)\n\nDetails: ' + describeStats(transcription.stats));
+
+    // Optional: ask a chat AI for a short summary. If it fails, we carry on without one.
+    let summary = null;
+    let summaryNote = '';
+    try {
+      summary = await summarizeTranscript(transcript, { channel: rec.voiceChannel.name });
+    } catch (err) {
+      console.error('Summary failed:', err);
+      summaryNote = `(Summary unavailable: ${err.message})\n\n`;
+    }
+
+    const body = transcript
+      ? (summary ? `SUMMARY\n${summary}\n\n${'-'.repeat(40)}\nFULL TRANSCRIPT\n\n` : summaryNote) + transcript
+      : '(No speech was detected.)\n\nDetails: ' + describeStats(transcription.stats);
+    const transcriptText = header + body;
 
     // 1st DM: the transcript as a .txt file.
     await starter.send({
-      content: `📝 Here's the transcript from **#${rec.voiceChannel.name}**.`,
+      content:
+        `📝 Here's the transcript from **#${rec.voiceChannel.name}**.` +
+        // Short summaries also go right in the message so you can read them without opening the file.
+        (summary && summary.length <= 1500 ? `\n\n**Summary**\n${summary}` : ''),
       files: [new AttachmentBuilder(Buffer.from(transcriptText, 'utf8'), { name: 'transcript.txt' })],
     });
 
