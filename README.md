@@ -46,7 +46,7 @@ The bot sends each person's speech to a speech-to-text service. Pick one:
 4. Copy your **Application ID** from the **General Information** tab.
 5. Build your invite link by pasting your Application ID in place of `YOUR_APPLICATION_ID`:
    ```
-   https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&permissions=1051648&scope=bot%20applications.commands
+   https://discord.com/oauth2/authorize?client_id=YOUR_APPLICATION_ID&permissions=1084416&scope=bot%20applications.commands
    ```
 6. Open that link, pick your server, and click **Authorize**.
 
@@ -237,6 +237,22 @@ SUMMARY_PROVIDER=ollama
 ```
 
 Restart the bot and it prints which summary service it's using. Very long calls are summarised in pieces and then combined. If the summary fails for any reason, you still get your transcript, with a note saying why. Small local models (like `llama3.2`) are decent but not perfect; set `SUMMARY_MODEL` to a bigger one such as `llama3.1:8b` if you want better results and your computer can handle it.
+
+## Optional: post results in a Discord channel
+
+By default, results are DMed to whoever starts the recording. A server manager (someone with the **Manage Server** permission) can also pick a text channel for results to be posted in:
+
+```
+/record setup channel:#recordings
+```
+
+- **`include_audio`**: tick it to post the mp3 in the channel too (default: no).
+- **`dm_copy`**: untick it to stop DM copies by default (default: yes).
+- To turn channel posting off again, run `/record setup` with no channel.
+
+When a channel is set up, anyone can choose per recording with the **`dm_me`** checkbox on `/record start`: tick it for a DM copy, untick it to skip. With no channel set up, results always go by DM. If posting in the channel ever fails, the bot DMs the results instead, so nothing is lost.
+
+The bot needs **View Channel**, **Send Messages** and **Attach Files** in that channel. Newer invite links already include them. If you invited the bot with the older link, give its role **Attach Files** in Server Settings > Roles. Everyone who can see the channel can read the transcripts, so choose it carefully. The choice is saved in `settings.json`, which stays on the computer running the bot.
 
 ## Keeping it running
 

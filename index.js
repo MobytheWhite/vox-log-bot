@@ -42,10 +42,12 @@ const {
   PermissionFlagsBits,
   AttachmentBuilder,
   MessageFlags,
+  ChannelType,
 } = require('discord.js');
 const { Recording } = require('./recorder');
 const { transcribeRecording, describeStats, mixToMp3, formatTime } = require('./processor');
 const { getSummaryConfig, summarizeTranscript } = require('./summary');
+const { getGuildSettings, setGuildSettings } = require('./settings');
 
 // "Intents" = which kinds of events we want Discord to send us.
 const client = new Client({
@@ -60,8 +62,26 @@ const recordCommand = new SlashCommandBuilder()
   .setName('record')
   .setDescription('Record the voice call and DM you a transcript + mp3')
   .setDMPermission(false)
-  .addSubcommand((s) => s.setName('start').setDescription('Join your voice channel and start recording'))
-  .addSubcommand((s) => s.setName('stop').setDescription('Stop recording and send you the results'));
+  .addSubcommand((s) =>
+    s
+      .setName('start')
+      .setDescription('Join your voice channel and start recording')
+      .addBooleanOption((o) => o.setName('dm_me').setDescription('DM me a copy of the results (only matters if a results channel is set up)'))
+  )
+  .addSubcommand((s) => s.setName('stop').setDescription('Stop recording and send you the results'))
+  .addSubcommand((s) =>
+    s
+      .setName('setup')
+      .setDescription('Choose a text channel where results are also posted (server managers only)')
+      .addChannelOption((o) =>
+        o
+          .setName('channel')
+          .setDescription('Where to post the summary and transcript. Leave empty to turn channel posting off.')
+          .addChannelTypes(ChannelType.GuildText)
+      )
+      .addBooleanOption((o) => o.setName('include_audio').setDescription('Also post the mp3 in that channel (default: no)'))
+      .addBooleanOption((o) => o.setName('dm_copy').setDescription('Also DM a copy to whoever starts the recording (default: yes)'))
+  );
 
 // When the bot is online, register the command with Discord.
 client.once('clientReady', async () => {
@@ -76,6 +96,38 @@ client.once('clientReady', async () => {
   }
   console.log('Slash command registered.');
 });
+
+// ---------- posting results to a channel ----------
+
+// Posts the summary + transcript (and optionally the mp3) in the server's chosen
+// channel. Returns the channel on success. Throws a plain-English error if it can't.
+async function postToChannel(guild, settings, { starterName, voiceName, summary, transcriptText, mp3Files }) {
+  const channel = await guild.channels.fetch(settings.postChannelId).catch(() => null);
+  if (!channel) throw new Error('that channel no longer exists. Run /record setup again.');
+
+  // Check the bot is actually allowed to post there before trying.
+  const me = guild.members.me;
+  const missing = ['ViewChannel', 'SendMessages', 'AttachFiles'].filter((p) => !channel.permissionsFor(me).has(PermissionFlagsBits[p]));
+  if (missing.length) {
+    throw new Error(`I'm missing these permissions in that channel: ${missing.join(', ')}.`);
+  }
+
+  await channel.send({
+    content:
+      `📝 **Call recorded in #${voiceName}** (started by ${starterName})` +
+      (summary && summary.length <= 1500 ? `\n\n**Summary**\n${summary}` : ''),
+    files: [new AttachmentBuilder(Buffer.from(transcriptText, 'utf8'), { name: 'transcript.txt' })],
+    allowedMentions: { parse: [] }, // never ping anyone from names in the text
+  });
+
+  if (settings.includeAudio) {
+    for (let i = 0; i < mp3Files.length; i++) {
+      const label = mp3Files.length > 1 ? ` (part ${i + 1} of ${mp3Files.length})` : '';
+      await channel.send({ content: `🎧 Audio recording${label}`, files: [new AttachmentBuilder(mp3Files[i], { name: path.basename(mp3Files[i]) })] });
+    }
+  }
+  return channel;
+}
 
 // ---------- finishing a recording ----------
 
@@ -131,25 +183,54 @@ async function finishRecording(guildId, statusFn = () => {}) {
       : '(No speech was detected.)\n\nDetails: ' + describeStats(transcription.stats);
     const transcriptText = header + body;
 
-    // 1st DM: the transcript as a .txt file.
-    await starter.send({
-      content:
-        `📝 Here's the transcript from **#${rec.voiceChannel.name}**.` +
-        // Short summaries also go right in the message so you can read them without opening the file.
-        (summary && summary.length <= 1500 ? `\n\n**Summary**\n${summary}` : ''),
-      files: [new AttachmentBuilder(Buffer.from(transcriptText, 'utf8'), { name: 'transcript.txt' })],
-    });
-
-    // Next DMs: the mp3 (one message per part if the call was long).
-    for (let i = 0; i < mp3Files.length; i++) {
-      const label = mp3Files.length > 1 ? ` (part ${i + 1} of ${mp3Files.length})` : '';
-      await starter.send({
-        content: `🎧 Audio recording${label}`,
-        files: [new AttachmentBuilder(mp3Files[i], { name: path.basename(mp3Files[i]) })],
-      });
+    // Step 1: if this server picked a results channel with /record setup, post there.
+    const settings = getGuildSettings(guildId);
+    let postedIn = null;
+    let postError = null;
+    if (settings.postChannelId) {
+      try {
+        postedIn = await postToChannel(guild, settings, {
+          starterName: starter.displayName || starter.username,
+          voiceName: rec.voiceChannel.name,
+          summary,
+          transcriptText,
+          mp3Files,
+        });
+      } catch (err) {
+        console.error('Posting to channel failed:', err);
+        postError = `⚠️ I couldn't post the results in <#${settings.postChannelId}>: ${err.message}`;
+      }
     }
 
-    await statusFn('✅ Done! Check your DMs.');
+    // Step 2: DM a copy. This happens if the person asked for one, OR if the channel
+    // post didn't work (so the results never get lost).
+    const sendDm = rec.dmCopy || !postedIn;
+    if (sendDm) {
+      if (postError) await starter.send(postError).catch(() => {});
+
+      // 1st DM: the transcript as a .txt file.
+      await starter.send({
+        content:
+          `📝 Here's the transcript from **#${rec.voiceChannel.name}**.` +
+          // Short summaries also go right in the message so you can read them without opening the file.
+          (summary && summary.length <= 1500 ? `\n\n**Summary**\n${summary}` : ''),
+        files: [new AttachmentBuilder(Buffer.from(transcriptText, 'utf8'), { name: 'transcript.txt' })],
+      });
+
+      // Next DMs: the mp3 (one message per part if the call was long).
+      for (let i = 0; i < mp3Files.length; i++) {
+        const label = mp3Files.length > 1 ? ` (part ${i + 1} of ${mp3Files.length})` : '';
+        await starter.send({
+          content: `🎧 Audio recording${label}`,
+          files: [new AttachmentBuilder(mp3Files[i], { name: path.basename(mp3Files[i]) })],
+        });
+      }
+    }
+
+    let doneMessage = '✅ Done!';
+    if (postedIn) doneMessage += ` The results are in <#${postedIn.id}>.`;
+    if (sendDm) doneMessage += ' Check your DMs too.';
+    await statusFn(doneMessage);
   } catch (err) {
     console.error('Processing failed:', err);
     await statusFn('❌ Something went wrong while processing: ' + err.message);
@@ -180,15 +261,25 @@ client.on('interactionCreate', async (interaction) => {
 
     await interaction.deferReply(); // we need a moment, tell Discord "working on it"
 
+    // Decide whether this person gets a DM copy. With no results channel, the DM is the
+    // only way to deliver, so it's always on. With a channel, it follows the server's
+    // default unless they ticked "dm_me" themselves.
+    const serverSettings = getGuildSettings(guildId);
+    const channelOn = !!serverSettings.postChannelId;
+    const wantDm = !channelOn || (interaction.options.getBoolean('dm_me') ?? serverSettings.dmCopy !== false);
+
     // Make sure we CAN DM this person before we start (otherwise the results get lost).
-    try {
-      await interaction.user.send(`🔴 Recording started in **#${voiceChannel.name}**. I'll DM you the results when you run \`/record stop\`.`);
-    } catch {
-      return interaction.editReply('I can\'t DM you. Turn on "Allow direct messages from server members" in your privacy settings, then try again.');
+    if (wantDm) {
+      try {
+        await interaction.user.send(`🔴 Recording started in **#${voiceChannel.name}**. I'll DM you the results when you run \`/record stop\`.`);
+      } catch {
+        return interaction.editReply('I can\'t DM you. Turn on "Allow direct messages from server members" in your privacy settings, then try again (or untick dm_me).');
+      }
     }
 
     const workDir = path.join(os.tmpdir(), 'call-recordings', `${guildId}-${Date.now()}`);
     const rec = new Recording(voiceChannel, interaction.user.id, workDir);
+    rec.dmCopy = wantDm; // remembered until the recording finishes
     try {
       await rec.start();
     } catch (err) {
@@ -197,9 +288,48 @@ client.on('interactionCreate', async (interaction) => {
     recordings.set(guildId, rec);
 
     // This message is public on purpose: everyone in the call should know they're being recorded.
+    const postTo = getGuildSettings(guildId).postChannelId;
     await interaction.editReply(
-      `🔴 **Recording started** in **${voiceChannel.name}** — everyone in this call is being recorded and transcribed. Run \`/record stop\` to finish.`
+      `🔴 **Recording started** in **${voiceChannel.name}** — everyone in this call is being recorded and transcribed. Run \`/record stop\` to finish.` +
+        (postTo ? `\nThe results will be posted in <#${postTo}>${wantDm ? ' and DMed to the person who started it' : ''}.` : '')
     );
+  }
+
+  if (sub === 'setup') {
+    // Only server managers can change where results go.
+    if (!interaction.memberPermissions.has(PermissionFlagsBits.ManageGuild)) {
+      return interaction.reply({ content: 'Only server managers (people with the Manage Server permission) can do this.', flags: MessageFlags.Ephemeral });
+    }
+    const channel = interaction.options.getChannel('channel');
+    const includeAudio = interaction.options.getBoolean('include_audio') ?? false;
+    const dmCopy = interaction.options.getBoolean('dm_copy') ?? true;
+
+    // No channel given = turn channel posting off (results go to DMs only).
+    if (!channel) {
+      setGuildSettings(guildId, { postChannelId: null, includeAudio: false, dmCopy: true });
+      return interaction.reply({ content: 'Channel posting is **off**. Results go to the DMs of whoever starts the recording.', flags: MessageFlags.Ephemeral });
+    }
+
+    // Try posting a hello message there. This proves the bot has the right permissions.
+    try {
+      await channel.send({
+        content: '✅ **Vox Log Bot is set up here.** After each recording I\'ll post the summary and transcript in this channel' + (includeAudio ? ', plus the mp3.' : '.'),
+        allowedMentions: { parse: [] },
+      });
+    } catch {
+      return interaction.reply({
+        content: `I can't post in ${channel}. Give my role **View Channel**, **Send Messages** and **Attach Files** there, then run this again.`,
+        flags: MessageFlags.Ephemeral,
+      });
+    }
+    setGuildSettings(guildId, { postChannelId: channel.id, includeAudio, dmCopy });
+    return interaction.reply({
+      content:
+        `Done! Results will be posted in ${channel}` + (includeAudio ? ' (with the mp3)' : '') +
+        (dmCopy ? ', and a copy is DMed to whoever starts the recording (they can untick it with `dm_me`).' : '. No DM copies unless someone ticks `dm_me` when starting.') + '\n' +
+        '⚠️ Everyone who can see that channel will be able to read the transcripts, so pick a channel only the right people can see.',
+      flags: MessageFlags.Ephemeral,
+    });
   }
 
   if (sub === 'stop') {
