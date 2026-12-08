@@ -5,6 +5,10 @@ It runs the Whisper speech server and the bot for you, shows what each one is
 printing, and stops both when you press Stop (or close the window).
 Only uses things that come with Python, so there is nothing extra to install.
 
+It also puts a small coloured dot in the Windows system tray (bottom-right, near
+the clock): green = bot ON, amber = starting, grey = bot OFF. Right-click it for a menu.
+The tray needs two small extras (pystray and pillow); without them everything else still works.
+
 Open it by double-clicking "open-vox-log-launcher.bat" (or this file).
 """
 
@@ -14,6 +18,14 @@ import subprocess
 import threading
 import tkinter as tk
 from tkinter import scrolledtext
+
+# The tray icon is optional: if these two extras aren't installed, we skip it.
+try:
+    import pystray
+    from PIL import Image, ImageDraw
+    HAVE_TRAY = True
+except ImportError:
+    HAVE_TRAY = False
 
 # ---------- settings you might want to change ----------
 WHISPER_MODEL = "small.en"  # tiny.en / base.en / small.en / medium.en
@@ -51,6 +63,30 @@ def free_port():
             kill_tree(parts[4])
 
 
+# Colour and wording for each state of the tray dot.
+TRAY_STATES = {
+    "on": ("#2ea043", "Vox Log Bot: ON"),
+    "starting": ("#d29922", "Vox Log Bot: starting..."),
+    "off": ("#8b949e", "Vox Log Bot: OFF"),
+}
+
+
+def tray_state(whisper, bot):
+    """Work out which tray colour to show from the two programs."""
+    if whisper.ready and bot.ready:
+        return "on"
+    if whisper.running() or bot.running():
+        return "starting"
+    return "off"
+
+
+def make_tray_image(state):
+    """Draw a simple coloured dot to use as the tray icon."""
+    image = Image.new("RGBA", (64, 64), (0, 0, 0, 0))
+    ImageDraw.Draw(image).ellipse((6, 6, 58, 58), fill=TRAY_STATES[state][0], outline="white", width=4)
+    return image
+
+
 class Service:
     """One program we run (the Whisper server, or the bot) plus its log box."""
 
@@ -59,6 +95,7 @@ class Service:
         self.ready_words = ready_words  # if a line contains one of these, we show "Ready"
         self.log_box, self.status_label, self.events = log_box, status_label, events
         self.process = None
+        self.ready = False  # becomes True once the program says it is up
 
     def running(self):
         return self.process is not None and self.process.poll() is None
@@ -66,6 +103,7 @@ class Service:
     def start(self):
         if self.running():
             return
+        self.ready = False
         self.set_status("Starting...", "#b8860b")
         try:
             self.process = subprocess.Popen(
@@ -88,6 +126,7 @@ class Service:
         self.events.put(("exited", self, proc.wait()))
 
     def stop(self):
+        self.ready = False
         if self.running():
             kill_tree(self.process.pid)
         self.set_status("Stopped", "#666666")
@@ -129,7 +168,23 @@ class App:
             ["listening", "logged in", "ready"], self.bot_log, self.bot_status, self.events,
         )
 
-        root.protocol("WM_DELETE_WINDOW", self.on_close)  # closing the window stops everything
+        # --- tray icon (the little dot near the clock) ---
+        self.tray = None
+        self.tray_shown = None
+        if HAVE_TRAY:
+            menu = pystray.Menu(
+                pystray.MenuItem("Open window", lambda: self.events.put(("cmd", None, "show")), default=True),
+                pystray.MenuItem("Start bot", lambda: self.events.put(("cmd", None, "start"))),
+                pystray.MenuItem("Stop bot", lambda: self.events.put(("cmd", None, "stop"))),
+                pystray.MenuItem("Quit (stops the bot)", lambda: self.events.put(("cmd", None, "quit"))),
+            )
+            self.tray = pystray.Icon("voxlog", make_tray_image("off"), TRAY_STATES["off"][1], menu)
+            self.tray.run_detached()  # runs on its own thread so the window keeps working
+        else:
+            self.write(self.bot_log, "(Tray icon is off: run 'pip install pystray pillow' in the Whisper environment to turn it on. See README.)\n")
+
+        # Closing the window hides it to the tray (the bot keeps running). Without a tray, it quits.
+        root.protocol("WM_DELETE_WINDOW", self.on_close)
         self.poll_events()
 
     def _make_log(self, title):
@@ -171,18 +226,54 @@ class App:
                 if kind == "log":
                     self.write(service.log_box, data)
                     if any(word in data.lower() for word in service.ready_words):
+                        service.ready = True
                         service.set_status("Ready", "#1b7f3b")
+                elif kind == "cmd":
+                    self.handle_command(data)
                 elif kind == "exited" and service.running() is False and service.process:
+                    service.ready = False
                     service.set_status(f"Stopped (code {data})", "#666666")
                     if not (self.whisper.running() or self.bot.running()):
                         self.start_button.config(state="normal")
                         self.stop_button.config(state="disabled")
         except queue.Empty:
             pass
+        self.update_tray()
         self.root.after(100, self.poll_events)
 
+    def update_tray(self):
+        """Change the tray dot's colour and hover text when the state changes."""
+        if not self.tray:
+            return
+        state = tray_state(self.whisper, self.bot)
+        if state != self.tray_shown:
+            self.tray_shown = state
+            self.tray.icon = make_tray_image(state)
+            self.tray.title = TRAY_STATES[state][1]
+
+    def handle_command(self, command):
+        """Actions chosen from the tray menu (they arrive through the queue so the window stays safe)."""
+        if command == "show":
+            self.root.deiconify()
+            self.root.lift()
+        elif command == "start":
+            self.start_all()
+        elif command == "stop":
+            self.stop_all()
+        elif command == "quit":
+            self.quit_app()
+
     def on_close(self):
+        if self.tray:
+            self.root.withdraw()  # hide the window; the tray dot stays so you can bring it back
+        else:
+            self.quit_app()
+
+    def quit_app(self):
+        """Stop the bot and Whisper, remove the tray dot, and close for good."""
         self.stop_all()
+        if self.tray:
+            self.tray.stop()
         self.root.destroy()
 
 

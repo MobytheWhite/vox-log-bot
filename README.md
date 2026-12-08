@@ -207,6 +207,16 @@ After a PC restart, start Docker Desktop and run the `docker run` command again.
 Once everything is set up, you don't need to type commands. Double-click **`start-vox-log.bat`** in the project folder. It opens the Whisper window and the bot window for you. Double-click **`stop-vox-log.bat`** to close both. Tip: right-click `start-vox-log.bat`, choose **Show more options > Send to > Desktop (create shortcut)** to get a shortcut on your desktop.
 
 
+### Optional: a Start/Stop window and a tray icon
+
+Double-click **`open-vox-log-launcher.bat`** for a small window with Start and Stop buttons and the live output of both programs. For a coloured dot in the system tray (green = bot on, amber = starting, grey = off), install two small extras once, from the `whisper-server` folder:
+
+```
+.\.venv\Scripts\python -m pip install pystray pillow
+```
+
+With the tray on, closing the window hides it (the bot keeps running). Use the tray icon's right-click menu to reopen the window, start, stop, or quit.
+
 ## Keeping it running
 
 The bot only works while your computer is on and the terminal window is open. To keep it online all the time, run it on an always-on host. This repo includes a `Dockerfile`, so services like Railway or Fly.io can run it. Set the same values from your `.env` (`DISCORD_TOKEN`, `TRANSCRIBE_PROVIDER`, `TRANSCRIBE_API_KEY`, `GUILD_ID`) as variables in their dashboard instead of using a `.env` file. Don't run two copies with the same token at once.
