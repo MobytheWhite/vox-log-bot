@@ -14,10 +14,12 @@ Open it by double-clicking "open-vox-log-launcher.bat" (or this file).
 
 import os
 import queue
+import re
 import subprocess
+import sys
 import threading
 import tkinter as tk
-from tkinter import scrolledtext
+from tkinter import scrolledtext, ttk
 
 # The tray icon is optional: if these two extras aren't installed, we skip it.
 try:
@@ -28,12 +30,22 @@ except ImportError:
     HAVE_TRAY = False
 
 # ---------- settings you might want to change ----------
-WHISPER_MODEL = "small.en"  # tiny.en / base.en / small.en / medium.en
+# Which speech model to use. "auto" lets the Whisper server choose the best one for
+# your computer: large-v3-turbo on an Nvidia graphics card, or small if it has to use the CPU.
+# To force one, type its name instead, e.g. "large-v3" (most accurate), "medium" or "small".
+WHISPER_MODEL = "auto"
 PORT = "8000"
 
 # ---------- where things live (relative to this file) ----------
-HERE = os.path.dirname(os.path.abspath(__file__))
+# When this launcher is packaged into "Vox Log Bot.exe", Python's __file__ points at a
+# temporary folder, so we use the exe's own location instead. Either way, HERE is the
+# bot's main folder (the one that contains index.js and the whisper-server folder).
+if getattr(sys, "frozen", False):
+    HERE = os.path.dirname(sys.executable)
+else:
+    HERE = os.path.dirname(os.path.abspath(__file__))
 WHISPER_DIR = os.path.join(HERE, "whisper-server")
+# The Python environment (the ".venv" folder made in the README setup) that has faster-whisper installed.
 WHISPER_PYTHON = os.path.join(WHISPER_DIR, ".venv", "Scripts", "python.exe")
 
 # On Windows, this flag stops a black console window popping up for each program.
@@ -87,6 +99,60 @@ def make_tray_image(state):
     return image
 
 
+class ProgressTracker:
+    """
+    Reads the lines the bot prints and works out how far along a recording is.
+    The bar is split into stages:
+      saving the audio 0-3%, transcribing 3-70%, summarizing 70-95%,
+      sending the results 95-99%, then done 100%.
+    """
+
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.percent = 0
+        self.label = "Idle - no recording is being processed"
+        self.active = False  # True while a recording is being worked on
+
+    def _set(self, percent, label, active=True):
+        """Store the new state. Returns True if anything changed (so the bar needs redrawing)."""
+        changed = (percent, label, active) != (self.percent, self.label, self.active)
+        self.percent, self.label, self.active = percent, label, active
+        return changed
+
+    def feed(self, line):
+        """Look at one line of bot output. Returns True if the bar should be redrawn."""
+        text = line.lower()
+
+        # "Transcribing: 40 of 300 clips (13%)"  ->  move through the 3-70% part of the bar
+        m = re.search(r"transcribing: (\d+) of (\d+) clips", text)
+        if m:
+            done, total = int(m.group(1)), max(int(m.group(2)), 1)
+            return self._set(3 + 67 * done / total, f"Transcribing... {done} of {total} clips")
+
+        # "Summarizing: part 3 of 12"  ->  move through the 70-95% part of the bar
+        m = re.search(r"summarizing: part (\d+) of (\d+)", text)
+        if m:
+            done, total = int(m.group(1)), max(int(m.group(2)), 1)
+            return self._set(70 + 25 * done / total, f"Summarizing... part {done} of {total}")
+
+        # Messages that mark the start of a stage, or the end.
+        if "recording stopped" in text:
+            return self._set(0, "Saving the audio...")
+        if "transcribing" in text and "of audio" in text:
+            return self._set(3, "Starting the transcription...")
+        if "transcript finished" in text:
+            return self._set(70, "Writing the summary...")
+        if "sending the transcript" in text:
+            return self._set(95, "Sending the results to Discord...")
+        if "all done" in text:
+            return self._set(100, "Done! The results were sent.", active=False)
+        if "went wrong" in text or "processing failed" in text:
+            return self._set(self.percent, "Something went wrong - see the Bot output below", active=False)
+        return False
+
+
 class Service:
     """One program we run (the Whisper server, or the bot) plus its log box."""
 
@@ -109,8 +175,8 @@ class Service:
             self.process = subprocess.Popen(
                 self.command, cwd=self.cwd,
                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                text=True, bufsize=1, errors="replace",
-                env={**os.environ, "PYTHONUNBUFFERED": "1"},
+                text=True, bufsize=1, encoding="utf-8", errors="replace",
+                env={**os.environ, "PYTHONUNBUFFERED": "1", "PYTHONIOENCODING": "utf-8"},
                 creationflags=NO_WINDOW,
             )
         except OSError as err:
@@ -139,7 +205,7 @@ class App:
     def __init__(self, root):
         self.root = root
         root.title("Vox Log Bot")
-        root.geometry("760x520")
+        root.geometry("760x580")
         self.events = queue.Queue()
 
         # --- top row: status lights and buttons ---
@@ -154,13 +220,27 @@ class App:
         self.stop_button.pack(side="right", padx=(6, 0))
         self.start_button.pack(side="right")
 
+        # --- progress bar: shows how far along a finished recording's processing is ---
+        self.tracker = ProgressTracker()
+        prog = tk.Frame(root)
+        prog.pack(fill="x", padx=10, pady=(0, 6))
+        self.progress_label = tk.Label(prog, text=self.tracker.label, anchor="w", font=("Segoe UI", 9))
+        self.progress_label.pack(fill="x")
+        self.progress_bar = ttk.Progressbar(prog, maximum=100, mode="determinate")
+        self.progress_bar.pack(fill="x", pady=(2, 0))
+
         # --- two log boxes, one per program ---
         self.whisper_log = self._make_log("Whisper server output")
         self.bot_log = self._make_log("Bot output")
 
+        # Build the command that starts the Whisper server. We only add "--model" if you
+        # chose a specific model above; otherwise the server picks the best one itself.
+        whisper_command = [WHISPER_PYTHON, "whisper_server.py", "--port", PORT]
+        if WHISPER_MODEL != "auto":
+            whisper_command += ["--model", WHISPER_MODEL]
         self.whisper = Service(
             "Whisper",
-            [WHISPER_PYTHON, "whisper_server.py", "--model", WHISPER_MODEL, "--port", PORT],
+            whisper_command,
             WHISPER_DIR, ["listening on"], self.whisper_log, self.whisper_status, self.events,
         )
         self.bot = Service(
@@ -206,6 +286,8 @@ class App:
     def stop_all(self):
         self.bot.stop()
         self.whisper.stop()
+        self.tracker.reset()
+        self.show_progress()
         self.start_button.config(state="normal")
         self.stop_button.config(state="disabled")
 
@@ -225,6 +307,8 @@ class App:
                 kind, service, data = self.events.get_nowait()
                 if kind == "log":
                     self.write(service.log_box, data)
+                    if service is self.bot and self.tracker.feed(data):
+                        self.show_progress()
                     if any(word in data.lower() for word in service.ready_words):
                         service.ready = True
                         service.set_status("Ready", "#1b7f3b")
@@ -233,6 +317,9 @@ class App:
                 elif kind == "exited" and service.running() is False and service.process:
                     service.ready = False
                     service.set_status(f"Stopped (code {data})", "#666666")
+                    if service is self.bot:
+                        self.tracker.reset()
+                        self.show_progress()
                     if not (self.whisper.running() or self.bot.running()):
                         self.start_button.config(state="normal")
                         self.stop_button.config(state="disabled")
@@ -240,6 +327,17 @@ class App:
             pass
         self.update_tray()
         self.root.after(100, self.poll_events)
+
+    def show_progress(self):
+        """Redraw the progress bar and its text from the tracker. Also shown when hovering the tray dot."""
+        t = self.tracker
+        self.progress_bar["value"] = t.percent
+        self.progress_label.config(text=f"{t.label}  ({int(t.percent)}%)" if t.active else t.label)
+        if self.tray:
+            if t.active:
+                self.tray.title = f"Vox Log Bot: {t.label} ({int(t.percent)}%)"[:120]
+            elif self.tray_shown:
+                self.tray.title = TRAY_STATES[self.tray_shown][1]
 
     def update_tray(self):
         """Change the tray dot's colour and hover text when the state changes."""

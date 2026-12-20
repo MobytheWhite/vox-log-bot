@@ -66,16 +66,24 @@ function readSlice(file, byteStart, byteEnd) {
 
 // ---------- transcript ----------
 
-// Takes the list of spoken lines, puts them in time order, and joins
-// back-to-back lines from the same person into one paragraph.
-// lines look like: { startMs, userId, name, text }
-function buildTranscript(lines, mergeGapMs = 5000) {
+// Takes the list of spoken lines (one per sentence or so), puts them in time order,
+// and tidies them up. Back-to-back lines from the same person are joined ONLY when they
+// are very close together AND the joined line stays short, so every line keeps its own
+// [time]. The "short" limit is 10 seconds; change it with TRANSCRIPT_LINE_SECONDS in .env
+// (a smaller number = a [time] more often, a bigger number = longer paragraphs).
+// lines look like: { startMs, endMs, userId, name, text }
+function buildTranscript(lines, mergeGapMs = 1500, maxLineMs = (Number(process.env.TRANSCRIPT_LINE_SECONDS) || 10) * 1000) {
   const sorted = [...lines].sort((a, b) => a.startMs - b.startMs);
   const merged = [];
   for (const line of sorted) {
     const last = merged[merged.length - 1];
-    if (last && last.userId === line.userId && line.startMs - last.endMs <= mergeGapMs) {
-      last.text += ' ' + line.text; // same person, a few seconds apart: join them
+    if (
+      last &&
+      last.userId === line.userId &&
+      line.startMs - last.endMs <= mergeGapMs && // very close together...
+      line.endMs - last.startMs <= maxLineMs // ...and the joined line is still short
+    ) {
+      last.text += ' ' + line.text;
       last.endMs = line.endMs;
     } else {
       merged.push({ ...line });
@@ -123,74 +131,166 @@ function getTranscribeConfig() {
   return { name, baseURL, model, apiKey: apiKey || 'not-needed' };
 }
 
-// Send one short clip to the transcription service and get text back.
+// Send one clip to the transcription service. Returns { text, segments } where segments
+// is a list of { start, end, text } with times in seconds from the start of the clip, so
+// we know exactly WHEN each sentence was said (segments is [] if the service can't tell us).
 async function transcribeClip(client, config, wavBuffer) {
   const file = await OpenAI.toFile(wavBuffer, 'clip.wav');
+  // Ask for sentence-by-sentence times. OpenAI's newer "gpt-4o" models can't do this, so
+  // for those we ask for plain text and fall back to one time per clip.
+  const wantSegments = config.name !== 'openai' || /^whisper/.test(config.model);
   const result = await client.audio.transcriptions.create({
     file,
     model: config.model,
+    ...(wantSegments ? { response_format: 'verbose_json' } : {}),
     ...(process.env.TRANSCRIBE_LANGUAGE ? { language: process.env.TRANSCRIBE_LANGUAGE } : {}),
+    // Optional hint for spelling: names, nicknames, game terms. Set TRANSCRIBE_PROMPT in .env,
+    // for example:  TRANSCRIBE_PROMPT=Moby, Babylon Industries, Barricade, WoW raid, guild
+    ...(process.env.TRANSCRIBE_PROMPT ? { prompt: process.env.TRANSCRIBE_PROMPT } : {}),
   });
-  return (result.text || '').trim();
+  const segments = Array.isArray(result.segments)
+    ? result.segments
+        .map((s) => ({ start: Number(s.start) || 0, end: Number(s.end) || 0, text: (s.text || '').trim() }))
+        .filter((s) => s.text)
+    : [];
+  return { text: (result.text || '').trim(), segments };
+}
+
+// ---------- joining small clips into bigger ones ----------
+
+// The recorder cuts a new "clip" every time someone pauses for one second, so a
+// few hours of talking turns into thousands of tiny clips. Whisper is slower AND
+// less accurate on tiny clips (it has no context), so we glue one person's
+// clips together when they are close in time.
+const MERGE_GAP_MS = 3000; // join two clips from the same person if they're within 3 seconds
+const MAX_CLIP_MS = 30000; // but never make a clip longer than 30 seconds
+
+// Takes the clips (each has userId, startMs, byteStart, byteEnd) and returns a shorter
+// list of longer clips. Because each person's track file is padded with silence between
+// their clips, reading from the first clip's start to the last clip's end gets everything.
+function mergeClips(clips) {
+  // Sort each person's clips into the order they were spoken.
+  const byUser = new Map();
+  for (const c of clips) {
+    if (!byUser.has(c.userId)) byUser.set(c.userId, []);
+    byUser.get(c.userId).push(c);
+  }
+
+  const merged = [];
+  for (const list of byUser.values()) {
+    list.sort((a, b) => a.byteStart - b.byteStart);
+    let current = null;
+    for (const c of list) {
+      const gapOk = current && c.byteStart - current.byteEnd <= MERGE_GAP_MS * BYTES_PER_MS;
+      const sizeOk = current && c.byteEnd - current.byteStart <= MAX_CLIP_MS * BYTES_PER_MS;
+      if (gapOk && sizeOk) {
+        current.byteEnd = c.byteEnd; // stretch the current clip to include this one
+      } else {
+        if (current) merged.push(current);
+        current = { userId: c.userId, startMs: c.startMs, byteStart: c.byteStart, byteEnd: c.byteEnd };
+      }
+    }
+    if (current) merged.push(current);
+  }
+
+  // Put everyone's clips back in time order.
+  return merged.sort((a, b) => a.startMs - b.startMs);
 }
 
 // Go through every spoken clip, transcribe it, and return the finished transcript.
 // nameOf(userId) is a function that gives us a display name for each person.
-async function transcribeRecording(recording, nameOf) {
+// onProgress (optional) is called now and then with (clipsDone, clipsTotal) so the
+// caller can show how far along we are.
+async function transcribeRecording(recording, nameOf, onProgress) {
   const config = getTranscribeConfig();
   const client = new OpenAI({ apiKey: config.apiKey, baseURL: config.baseURL });
 
   // A scoreboard of what happened to each clip. If the transcript comes out
   // empty, this tells us why. (A "clip" = one stretch of someone talking.)
   const stats = {
-    captured: recording.segments.length, // clips the recorder saved
+    captured: recording.segments.length, // little clips the recorder saved
     tooShort: 0, // under 0.6 seconds (coughs, clicks, mic bumps), skipped
     tooQuiet: 0, // almost silent, skipped
-    sent: 0, // clips sent to the transcription service
+    sent: 0, // bigger (joined-up) clips sent to the transcription service
     emptyReply: 0, // the service answered, but with no words
     failed: 0, // the service could not be reached or returned an error
     firstError: '', // the first error message, if any
     loudest: 0, // loudest clip heard (0 = silence, ~32000 = max)
   };
 
-  // Ignore clips shorter than 0.6 seconds.
+  // Step 1: drop clips shorter than 0.6 seconds.
   const MIN_BYTES = 600 * BYTES_PER_MS;
-  const clips = recording.segments.filter((s) => s.byteEnd - s.byteStart >= MIN_BYTES);
-  stats.tooShort = recording.segments.length - clips.length;
+  const longEnough = recording.segments.filter((s) => s.byteEnd - s.byteStart >= MIN_BYTES);
+  stats.tooShort = recording.segments.length - longEnough.length;
+
+  // Step 2: drop clips that are basically silence (checked clip by clip, before joining).
+  const loudClips = [];
+  for (const s of longEnough) {
+    const track = recording.tracks.get(s.userId);
+    const level = loudness(readSlice(track.file, s.byteStart, s.byteEnd));
+    stats.loudest = Math.max(stats.loudest, Math.round(level));
+    if (level < 150) {
+      stats.tooQuiet++;
+    } else {
+      loudClips.push(s);
+    }
+  }
+
+  // Step 3: glue each person's nearby clips into longer ones (faster + more accurate).
+  const clips = mergeClips(loudClips);
+  console.log(`Transcribing: ${loudClips.length} clips joined into ${clips.length} bigger clips.`);
 
   const lines = [];
+  let done = 0; // how many of the bigger clips are finished
+  let lastReport = 0; // when we last printed progress
 
-  // Work through clips a few at a time (4 at once) so it's fast but not overwhelming.
-  let next = 0;
-  async function worker() {
-    while (next < clips.length) {
-      const clip = clips[next++];
-      const track = recording.tracks.get(clip.userId);
-      const pcm = readSlice(track.file, clip.byteStart, clip.byteEnd);
-      const level = loudness(pcm);
-      stats.loudest = Math.max(stats.loudest, Math.round(level));
-      if (level < 150) { // basically silence, skip it
-        stats.tooQuiet++;
-        continue;
+  // Print (and pass along) progress at most once every 10 seconds, plus once at the end.
+  function reportProgress() {
+    const now = Date.now();
+    if (done !== clips.length && now - lastReport < 10000) return;
+    lastReport = now;
+    console.log(`Transcribing: ${done} of ${clips.length} clips (${Math.round((done / Math.max(clips.length, 1)) * 100)}%)`);
+    if (onProgress) {
+      try { onProgress(done, clips.length); } catch (e) { /* progress is only a nicety, never stop for it */ }
+    }
+  }
+
+  // Transcribe one bigger clip (tries twice if the first attempt fails).
+  async function doClip(clip) {
+    const track = recording.tracks.get(clip.userId);
+    const pcm = readSlice(track.file, clip.byteStart, clip.byteEnd);
+
+    stats.sent++;
+    let text = '';
+    let segments = [];
+    let failedBoth = false;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      try {
+        ({ text, segments } = await transcribeClip(client, config, pcmToWav(pcm)));
+        failedBoth = false;
+        break; // got an answer (it may be empty), stop retrying
+      } catch (err) {
+        failedBoth = true;
+        if (!stats.firstError) stats.firstError = err.message;
+        console.error('Transcription failed (attempt ' + (attempt + 1) + '):', err.message);
       }
+    }
+    if (failedBoth) { stats.failed++; return; }
+    if (!text) { stats.emptyReply++; return; }
 
-      stats.sent++;
-      let text = '';
-      let failedBoth = false;
-      for (let attempt = 0; attempt < 2; attempt++) {
-        try {
-          text = await transcribeClip(client, config, pcmToWav(pcm));
-          failedBoth = false;
-          break; // got an answer (it may be empty), stop retrying
-        } catch (err) {
-          failedBoth = true;
-          if (!stats.firstError) stats.firstError = err.message;
-          console.error('Transcription failed (attempt ' + (attempt + 1) + '):', err.message);
-        }
+    if (segments.length > 0) {
+      // One line per sentence, each with its own exact time (clip start + time inside the clip).
+      for (const seg of segments) {
+        lines.push({
+          userId: clip.userId,
+          name: nameOf(clip.userId),
+          startMs: clip.startMs + Math.round(seg.start * 1000),
+          endMs: clip.startMs + Math.round(seg.end * 1000),
+          text: seg.text,
+        });
       }
-      if (failedBoth) { stats.failed++; continue; }
-      if (!text) { stats.emptyReply++; continue; }
-
+    } else {
+      // The service gave no sentence times: use one line for the whole clip.
       lines.push({
         userId: clip.userId,
         name: nameOf(clip.userId),
@@ -198,6 +298,18 @@ async function transcribeRecording(recording, nameOf) {
         endMs: clip.startMs + (clip.byteEnd - clip.byteStart) / BYTES_PER_MS,
         text,
       });
+    }
+  }
+
+  // Work through the clips a few at a time. (The Whisper server handles one at a
+  // time anyway, so extra workers just keep it busy with no waiting between clips.)
+  let next = 0;
+  async function worker() {
+    while (next < clips.length) {
+      const clip = clips[next++];
+      await doClip(clip);
+      done++;
+      reportProgress();
     }
   }
   await Promise.all([worker(), worker(), worker(), worker()]);
@@ -232,12 +344,19 @@ async function mixToMp3(recording, outDir) {
   for (const f of trackFiles) args.push('-f', 's16le', '-ar', '48000', '-ac', '1', '-i', f);
 
   // "amix" blends all the tracks into one. normalize=0 keeps each voice at its
-  // normal volume, and "alimiter" stops the loudest moments from distorting.
+  // normal volume.
+  //
+  // Discord often delivers voices very quietly (a normal-sounding mic can come through
+  // 30-40 dB down), which made the mp3 sound silent. "dynaudnorm" is an automatic volume
+  // booster: it raises quiet speech (up to 30x) so voices come out at a normal level.
+  // The "t=0.003" part leaves pure background noise alone so it isn't boosted into hiss.
+  // "alimiter" at the end stops the loudest moments from distorting.
   const n = trackFiles.length;
+  const boost = 'dynaudnorm=f=250:g=15:m=30:s=5:t=0.003';
   const filter =
     n > 1
-      ? `amix=inputs=${n}:duration=longest:normalize=0,alimiter=limit=0.95`
-      : 'anull';
+      ? `amix=inputs=${n}:duration=longest:normalize=0,${boost},alimiter=limit=0.95`
+      : `${boost},alimiter=limit=0.95`;
 
   args.push(
     '-filter_complex', `${filter}[out]`,
@@ -259,11 +378,41 @@ async function mixToMp3(recording, outDir) {
     );
   });
 
-  return fs
+  const parts = fs
     .readdirSync(outDir)
     .filter((f) => /^recording-part\d+\.mp3$/.test(f))
     .sort()
     .map((f) => path.join(outDir, f));
+
+  // Safety check: listen to the finished mp3 (with ffmpeg, not ears) and print how loud it is.
+  // If the loudest point is near total silence, say so loudly in this window.
+  if (parts.length > 0) {
+    const v = await checkVolume(parts[0]);
+    if (!v) {
+      console.log('mp3 check: could not measure the volume.');
+    } else if (v.max === '-inf' || Number(v.max) < -60) {
+      console.error(`mp3 check: the mp3 is SILENT (loudest point ${v.max} dB). Something is wrong with the mix.`);
+    } else {
+      console.log(`mp3 check: ${parts.length} part(s), first part loudest point ${v.max} dB, average ${v.mean} dB (looks fine).`);
+    }
+  }
+  return parts;
+}
+
+// Measures how loud an mp3 is using ffmpeg's "volumedetect". Returns { mean, max } in dB
+// (0 dB is the loudest possible; -20 dB is a normal voice level; "-inf" is pure silence).
+function checkVolume(file) {
+  return new Promise((resolve) => {
+    const p = spawn(ffmpegPath, ['-hide_banner', '-i', file, '-af', 'volumedetect', '-f', 'null', '-']);
+    let text = '';
+    p.stderr.on('data', (d) => (text += d));
+    p.on('error', () => resolve(null));
+    p.on('close', () => {
+      const mean = /mean_volume: (-inf|-?[\d.]+) dB/.exec(text);
+      const max = /max_volume: (-inf|-?[\d.]+) dB/.exec(text);
+      resolve(max ? { mean: mean ? mean[1] : '?', max: max[1] } : null);
+    });
+  });
 }
 
 module.exports = { getTranscribeConfig, describeStats, transcribeRecording, mixToMp3, buildTranscript, pcmToWav, formatTime };

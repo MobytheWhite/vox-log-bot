@@ -141,8 +141,29 @@ async function finishRecording(guildId, statusFn = () => {}) {
   const guild = client.guilds.cache.get(guildId);
   const starter = await client.users.fetch(rec.startedByUserId);
 
+  // A progress message in the starter's DMs that we keep editing as the work moves along.
+  // (The slash-command reply above can only be edited for about 15 minutes, which isn't
+  // enough for a multi-hour call. Editing a DM message has no time limit.)
+  // Everything is also printed in the bot's window, so you can watch it there too.
+  let progressMsg = null;
+  let lastProgressEdit = 0;
+  async function progress(text, force = false) {
+    console.log('[progress]', text);
+    if (!rec.dmCopy) return; // this person didn't want DMs, so only print in the window
+    const now = Date.now();
+    if (!force && now - lastProgressEdit < 15000) return; // don't edit more than every 15 seconds
+    lastProgressEdit = now;
+    try {
+      if (!progressMsg) progressMsg = await starter.send(text);
+      else await progressMsg.edit(text);
+    } catch {
+      // Progress messages are only a nicety. If one fails, carry on with the real work.
+    }
+  }
+
   try {
-    await statusFn('⏳ Stopped. Transcribing and building the mp3 (this can take a few minutes)…');
+    await statusFn('⏳ Stopped. Transcribing and building the mp3 (long calls can take a while; progress is in your DMs)…');
+    await progress('⏳ Recording stopped. Saving the audio…', true);
     const result = await rec.stop();
 
     // Look up a nice display name for each speaker.
@@ -154,11 +175,15 @@ async function finishRecording(guildId, statusFn = () => {}) {
     const nameOf = (id) => names.get(id) || `User ${id}`;
 
     // Do the transcription and the mp3 mixing at the same time to save time.
+    await progress(`⏳ Transcribing ${formatTime(result.durationMs)} of audio…`, true);
     const [transcription, mp3Files] = await Promise.all([
-      transcribeRecording(result, nameOf),
+      transcribeRecording(result, nameOf, (done, total) =>
+        progress(`⏳ Transcribing… ${done} of ${total} clips (${Math.round((done / Math.max(total, 1)) * 100)}%)`)
+      ),
       mixToMp3(result, rec.workDir),
     ]);
     const transcript = transcription.text;
+    await progress('⏳ Transcript finished. Writing the summary…', true);
 
     // Build the text file with a little header.
     const header =
@@ -172,7 +197,11 @@ async function finishRecording(guildId, statusFn = () => {}) {
     let summary = null;
     let summaryNote = '';
     try {
-      summary = await summarizeTranscript(transcript, { channel: rec.voiceChannel.name });
+      summary = await summarizeTranscript(transcript, {
+        channel: rec.voiceChannel.name,
+        // The summary step can report its own progress (e.g. "part 3 of 12") through this.
+        onProgress: (text) => progress('⏳ ' + text),
+      });
     } catch (err) {
       console.error('Summary failed:', err);
       summaryNote = `(Summary unavailable: ${err.message})\n\n`;
@@ -182,6 +211,7 @@ async function finishRecording(guildId, statusFn = () => {}) {
       ? (summary ? `SUMMARY\n${summary}\n\n${'-'.repeat(40)}\nFULL TRANSCRIPT\n\n` : summaryNote) + transcript
       : '(No speech was detected.)\n\nDetails: ' + describeStats(transcription.stats);
     const transcriptText = header + body;
+    await progress('⏳ Sending the transcript and audio…', true);
 
     // Step 1: if this server picked a results channel with /record setup, post there.
     const settings = getGuildSettings(guildId);
@@ -230,9 +260,11 @@ async function finishRecording(guildId, statusFn = () => {}) {
     let doneMessage = '✅ Done!';
     if (postedIn) doneMessage += ` The results are in <#${postedIn.id}>.`;
     if (sendDm) doneMessage += ' Check your DMs too.';
+    await progress('✅ All done! The transcript and audio are below.', true);
     await statusFn(doneMessage);
   } catch (err) {
     console.error('Processing failed:', err);
+    await progress('❌ Something went wrong while processing: ' + err.message, true);
     await statusFn('❌ Something went wrong while processing: ' + err.message);
     await starter.send('❌ Recording processing failed: ' + err.message).catch(() => {});
   } finally {
