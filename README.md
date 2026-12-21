@@ -127,6 +127,8 @@ Tips:
 | Transcript says clips "failed" with `Connection error` | The bot can't reach the Whisper server. Check that the Whisper window is still open and says `Listening`. Use `http://127.0.0.1:8000/v1` (not `localhost`) for `TRANSCRIBE_BASE_URL`, because `localhost` can resolve to an address the server isn't listening on. |
 | `/record` doesn't show up | Check that `GUILD_ID` is your server's ID and that the bot was added with the invite link. Restart the bot. |
 | "I can't DM you" | Allow direct messages from server members in your Discord privacy settings. |
+| The mp3 seems silent, but the bot's `mp3 check:` line says it is loud | The file is fine; Windows is playing sound to the wrong output (a TV or monitor over HDMI is a common one). Right-click the speaker icon > Sound settings > Output, and choose your speakers or headset. |
+| Transcription is very slow | You are probably transcribing on your processor. With an Nvidia card, follow "Faster with an Nvidia graphics card" above. Without one, use a smaller model such as `--model small`. |
 | Transcript is empty or garbled | Check that your account with the service you chose has credit or a valid key. If everyone speaks one language, set `TRANSCRIBE_LANGUAGE=en` (or your language code) in `.env`. |
 
 ---
@@ -172,7 +174,22 @@ This repo includes a small server in the `whisper-server` folder that runs Whisp
    ```
    The model name here is just a label, because the server uses whichever model you started it with. No key is needed. Then start the bot in a **second** terminal window with `npm start`. It should print `Transcription service: custom`.
 
-Model sizes: `tiny` and `base` are fastest but make more mistakes. `small` is a good balance on a normal PC. `medium` and `large-v3` are the most accurate but need a lot more memory and are slow without a graphics card. To use an Nvidia graphics card, add `--device cuda`.
+Model sizes: `tiny` and `base` are fastest but make more mistakes. `small` is a good balance on a normal PC. `medium` and `large-v3` are the most accurate but need a lot more memory and are slow without a graphics card.
+
+#### Faster with an Nvidia graphics card (optional, recommended for long calls)
+
+With an Nvidia card, transcription can be many times faster, so multi-hour calls take minutes instead of hours.
+
+1. Update your Nvidia driver (newer cards, like the RTX 50 series, need a recent one).
+2. From the `whisper-server` folder, install two extra packages once:
+   ```
+   .\.venv\Scripts\python -m pip install -r requirements-gpu.txt
+   ```
+3. Start the server **without** `--model`:
+   ```
+   .\.venv\Scripts\python whisper_server.py
+   ```
+   It tries your graphics card first and uses the accurate `large-v3-turbo` model. If the card can't be used, it prints why and falls back to your processor with the `small` model, so nothing breaks. Look for `Model ready: ... on cuda.` to confirm the card is in use. The launcher window (below) does this automatically.
 
 Each time you want to record, start the Whisper server first (step 4), then the bot.
 
@@ -217,6 +234,10 @@ Double-click **`open-vox-log-launcher.bat`** for a small window with Start and S
 
 With the tray on, closing the window hides it (the bot keeps running). Use the tray icon's right-click menu to reopen the window, start, stop, or quit.
 
+The window also has a **progress bar** that follows each recording after you run `/record stop`: saving the audio, transcribing, summarizing, then sending. It is based on the lines the bot prints, so it works for long calls too.
+
+**Want a real program instead of a `.bat` file?** Double-click **`build-launcher-exe.bat`** once (it needs the `.venv` from the setup above). After a minute or two you get **`Vox Log Bot.exe`** in the same folder, which you can pin to the taskbar or put on the desktop. Keep it in the project folder. Windows may show a SmartScreen warning for programs you build yourself; choose "More info > Run anyway". Run the build script again whenever you change `vox_log_launcher.pyw`.
+
 ## Optional: an AI summary at the top of each transcript
 
 The bot can also write a short "what happened" summary (an overview, key moments, and any decisions or to-dos). It goes at the top of `transcript.txt`, and short ones are shown in the DM message too. It is **off** until you set `SUMMARY_PROVIDER` in `.env`.
@@ -236,7 +257,22 @@ Example for the free local option, in `.env`:
 SUMMARY_PROVIDER=ollama
 ```
 
-Restart the bot and it prints which summary service it's using. Very long calls are summarised in pieces and then combined. If the summary fails for any reason, you still get your transcript, with a note saying why. Small local models (like `llama3.2`) are decent but not perfect; set `SUMMARY_MODEL` to a bigger one such as `llama3.1:8b` if you want better results and your computer can handle it.
+Restart the bot and it prints which summary service it's using. Very long calls are summarised in pieces and then combined. If the summary fails for any reason, you still get your transcript, with a note saying why. Small local models (like `llama3.2`) are decent but not perfect. For noticeably better summaries, use a bigger model if your computer can handle it. With about 16 GB of graphics memory, run `ollama pull qwen2.5:14b` once and put this in `.env`:
+
+```
+SUMMARY_PROVIDER=ollama
+SUMMARY_MODEL=qwen2.5:14b
+SUMMARY_CHUNK_CHARS=14000
+```
+
+With less memory, try `qwen2.5:7b` and leave `SUMMARY_CHUNK_CHARS` blank. For Ollama the bot asks for an 8192-token memory per request (`SUMMARY_NUM_CTX` changes it). Summaries keep the `[time]` of each key moment, and calls that are hours long are summarized in pieces and then combined, with progress shown as `Summarizing: part X of Y`.
+
+## Tips for long calls
+
+- **Progress.** While a recording is processed, the bot keeps one DM message up to date ("Transcribing... 40 of 300 clips (13%)") and prints the same in its window. The launcher window shows it as a progress bar.
+- **Timestamps.** Every sentence keeps its own `[time]`, so you can jump to the right spot in the mp3. Lines from different people are interleaved in the order they spoke. Set `TRANSCRIPT_LINE_SECONDS` in `.env` to change how often a new `[time]` starts (default 10 seconds).
+- **Names and slang.** Set `TRANSCRIBE_PROMPT` in `.env` to a comma-separated list of names and special words so they are spelled correctly.
+- **Quiet voices.** Discord often delivers voices quietly, so the mp3 is automatically volume-boosted. After each recording the bot prints an `mp3 check:` line with how loud the result is.
 
 ## Optional: post results in a Discord channel
 
