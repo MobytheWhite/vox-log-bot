@@ -43,10 +43,11 @@ const {
   AttachmentBuilder,
   MessageFlags,
   ChannelType,
+  escapeMarkdown,
 } = require('discord.js');
 const { Recording } = require('./recorder');
 const { transcribeRecording, describeStats, mixToMp3, formatTime } = require('./processor');
-const { getSummaryConfig, summarizeTranscript } = require('./summary');
+const { getSummaryConfig, summarizeTranscript, splitIntoChunks } = require('./summary');
 const { getGuildSettings, setGuildSettings } = require('./settings');
 
 // "Intents" = which kinds of events we want Discord to send us.
@@ -97,11 +98,37 @@ client.once('clientReady', async () => {
   console.log('Slash command registered.');
 });
 
+// ---------- posting the whole transcript as messages ----------
+
+// Discord only shows a small preview of an attached .txt file, so we ALSO type the
+// whole thing out as normal messages. One message can hold 2,000 characters, so a
+// long call becomes many messages in a row. "target" is a person (DM) or a channel.
+async function sendFullText(target, title, text) {
+  // escapeMarkdown stops things like *stars* or _underscores_ changing how the words look.
+  // splitIntoChunks cuts between lines, so a sentence isn't chopped in half.
+  const pieces = splitIntoChunks(escapeMarkdown(`${title}\n${text}`), 2000);
+  for (const piece of pieces) {
+    // Discord makes us wait if we send quickly; discord.js handles that waiting for us.
+    await target.send({
+      content: piece,
+      allowedMentions: { parse: [] }, // never ping anyone from words in the call
+      flags: MessageFlags.SuppressEmbeds, // no big link previews in the middle of the text
+    });
+  }
+}
+
+// Sends the long summary (if it didn't fit in the first message), then every line of the transcript.
+async function sendTranscriptMessages(target, summary, transcript) {
+  if (!transcript) return; // nobody spoke, so there is nothing to type out
+  if (summary && summary.length > 1500) await sendFullText(target, '**Summary**', summary);
+  await sendFullText(target, '**Full transcript**', transcript);
+}
+
 // ---------- posting results to a channel ----------
 
 // Posts the summary + transcript (and optionally the mp3) in the server's chosen
 // channel. Returns the channel on success. Throws a plain-English error if it can't.
-async function postToChannel(guild, settings, { starterName, voiceName, summary, transcriptText, mp3Files }) {
+async function postToChannel(guild, settings, { starterName, voiceName, summary, transcript, transcriptText, mp3Files }) {
   const channel = await guild.channels.fetch(settings.postChannelId).catch(() => null);
   if (!channel) throw new Error('that channel no longer exists. Run /record setup again.');
 
@@ -126,6 +153,8 @@ async function postToChannel(guild, settings, { starterName, voiceName, summary,
       await channel.send({ content: `🎧 Audio recording${label}`, files: [new AttachmentBuilder(mp3Files[i], { name: path.basename(mp3Files[i]) })] });
     }
   }
+  // Last: the whole transcript, typed out as messages.
+  await sendTranscriptMessages(channel, summary, transcript);
   return channel;
 }
 
@@ -223,6 +252,7 @@ async function finishRecording(guildId, statusFn = () => {}) {
           starterName: starter.displayName || starter.username,
           voiceName: rec.voiceChannel.name,
           summary,
+          transcript,
           transcriptText,
           mp3Files,
         });
@@ -255,6 +285,9 @@ async function finishRecording(guildId, statusFn = () => {}) {
           files: [new AttachmentBuilder(mp3Files[i], { name: path.basename(mp3Files[i]) })],
         });
       }
+
+      // Last DMs: the whole transcript, typed out as messages.
+      await sendTranscriptMessages(starter, summary, transcript);
     }
 
     let doneMessage = '✅ Done!';

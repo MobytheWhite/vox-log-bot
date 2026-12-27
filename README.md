@@ -4,7 +4,7 @@ A Discord bot that records a voice call, writes a **who-said-what transcript**, 
 
 ```
 /record start   ->  the bot joins your voice channel and records
-/record stop    ->  you get a DM with transcript.txt and the mp3
+/record stop    ->  you get a DM with transcript.txt, the mp3, and the whole transcript as messages
 ```
 
 **This bot is self-hosted.** You run your own copy with your own Discord bot and your own speech-to-text key. Nobody else's recordings pass through you, and nobody else pays for yours. No coding is needed. You copy and paste a few commands.
@@ -268,6 +268,8 @@ SUMMARY_CHUNK_CHARS=14000
 With less memory, try `qwen2.5:7b` and leave `SUMMARY_CHUNK_CHARS` blank. For Ollama the bot asks for an 8192-token memory per request (`SUMMARY_NUM_CTX` changes it). Summaries keep the `[time]` of each key moment, and calls that are hours long are summarized in pieces and then combined, with progress shown as `Summarizing: part X of Y`.
 
 ## Tips for long calls
+
+The bot types out the whole transcript as messages (as well as attaching `transcript.txt`). Discord allows 2,000 characters per message, so a few hours of talking becomes a long run of messages that takes a few minutes to finish sending.
 
 - **Progress.** While a recording is processed, the bot keeps one DM message up to date ("Transcribing... 40 of 300 clips (13%)") and prints the same in its window. The launcher window shows it as a progress bar.
 - **Timestamps.** Every sentence keeps its own `[time]`, so you can jump to the right spot in the mp3. Lines from different people are interleaved in the order they spoke. Set `TRANSCRIPT_LINE_SECONDS` in `.env` to change how often a new `[time]` starts (default 10 seconds).
